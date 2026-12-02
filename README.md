@@ -4,7 +4,7 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.2.0.** A working tabbed browser on WebView2 via `wry`
+> **Status: v0.3.0.** A working tabbed browser on WebView2 via `wry`
 > ([why](docs/phase0-engine-evaluation.md)). Download it from
 > [Releases](https://github.com/danielmonge25/Zurfer/releases).
 
@@ -22,11 +22,14 @@ services. These are deliberate non-goals.
 
 ## Using Zurfer
 
-Download `zurfer-vX.Y.Z-windows-x64.zip` from
-[Releases](https://github.com/danielmonge25/Zurfer/releases), unzip it
-anywhere and run `zurfer.exe`. It needs the WebView2 Runtime, which Windows
-10 and 11 already include. Verify the download against `SHA256SUMS.txt`:
-`Get-FileHash zurfer-*.zip`.
+From [Releases](https://github.com/danielmonge25/Zurfer/releases), take
+either the installer (`zurfer-vX.Y.Z-windows-x64-setup.exe`: per-user, no
+admin rights, Start menu shortcut, clean uninstall) or the portable zip
+(unzip anywhere, run `zurfer.exe`). Zurfer needs the WebView2 Runtime, which
+Windows 10 and 11 already include. Verify downloads against
+`SHA256SUMS.txt` (`Get-FileHash <file>` or `sha256sum -c SHA256SUMS.txt`).
+The files are not code-signed yet, so Windows SmartScreen may warn the first
+time.
 
 `zurfer.exe [address ...]` opens one window with a tab per address. Type an
 address or a search (DuckDuckGo) in the address pill and press Enter.
@@ -47,12 +50,16 @@ images, no extra process, no CPU use when idle.
 | Ctrl+L, Alt+D, F6 | Go to the address bar |
 | Alt+Left / Alt+Right | Back / forward |
 | F5, Ctrl+R | Reload |
+| F9 | Reader mode (again to leave) |
 | Ctrl+F | Find in page |
 | Ctrl + / Ctrl − / Ctrl 0 | Zoom |
 | Middle click a tab | Close it |
 
 The address pill completes what you type from the sites you visited this
 session (kept in memory only): type `wi`, see `wikipedia.org`, press Enter.
+
+**Reader mode** (the book button or F9) turns an article into plain text in
+a calm reading column, with nothing else on the page.
 
 Links that open a new window open in a new tab. Tabs you have not looked at
 for 2 minutes are suspended, and after 10 minutes unloaded (they reload when
@@ -99,16 +106,25 @@ connection's DNS settings, set the server to `9.9.9.9` (Quad9) and
 
 ## Network requests Zurfer itself makes
 
-None. Zurfer has no telemetry, crash reporting, update check or start page
-content. The pages you open make their own requests (minus blocked ones).
+Only the weekly filter-list update, and you can turn it off (⋯ menu or
+`list_updates = false`). At most once a week, in the background, Zurfer
+downloads these files over HTTPS with Windows' own HTTP stack, sending
+nothing but a plain `Zurfer` user agent:
 
-The WebView2 Runtime is Microsoft's engine and may make its own requests,
-governed by your Windows privacy settings; Zurfer turns off SmartScreen
-lookups. A measured list of the engine's own connections is planned.
+- `https://easylist.to/easylist/easylist.txt`
+- `https://easylist.to/easylist/easyprivacy.txt`
+- `https://secure.fanboy.co.nz/fanboy-cookiemonster.txt`
+- `https://ublockorigin.github.io/uAssets/filters/{filters,badware,privacy,quick-fixes,unbreak}.txt`
 
-Size and memory (release build, Windows 11): `zurfer.exe` about 5.8 MB, of
-which 3.4 MB is the compressed filter lists; idle RAM about 11 MB for
-Zurfer's process plus about 62 MB for the WebView2 engine.
+They are compiled into `%APPDATA%\Zurfer\listsilters.dat` and used from
+the next start; if anything fails, the previous lists stay. No telemetry,
+crash reporting, update check or start page content. The pages you open make
+their own requests (minus blocked ones).
+
+The WebView2 Runtime is Microsoft's engine and could make requests of its
+own (governed by your Windows privacy settings; Zurfer turns off SmartScreen
+lookups). Measured: **no connections** from Zurfer or the engine while idle
+on a blank tab (see Benchmarks).
 
 ## Building
 
@@ -124,8 +140,24 @@ Refresh the bundled filter lists with `sh scripts/update-lists.sh` (needs
 
 ## Benchmarks
 
-_Published from Phase 3 (startup time, idle RAM, RAM with 10 sites, binary
-size)._
+`powershell -ExecutionPolicy Bypass -File scripts/bench.ps1` (release build,
+Windows 11 Pro, Ryzen 5 5600X, WebView2 Runtime 158, 2026-12-02):
+
+| Measure | Result |
+|---|---|
+| `zurfer.exe` size | 5.88 MB (installer 6.1 MB, zip 4.7 MB) |
+| Startup to usable window (median of 5) | 71 ms |
+| Idle RAM, blank tab: Zurfer process | 11.2 MB |
+| Idle RAM, blank tab: WebView2 engine (6 processes) | 61.7 MB |
+| Idle CPU, all processes | 3.1 ms per second (Zurfer itself: 0) |
+| Network connections while idle | 0 |
+| RAM, 10 sites in tabs: Zurfer process | 14.7 MB |
+| RAM, 10 sites in tabs: engine (17 processes) | 1,154 MB |
+
+The 10-site figure is the worst case, measured 30 s after opening, before
+background tabs are suspended (2 min) and unloaded (10 min). With three
+tabs, unloading took the total from 320 MB to 137 MB. RAM is private
+working set (Task Manager's "Memory").
 
 ## License
 
