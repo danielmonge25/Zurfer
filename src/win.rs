@@ -11,10 +11,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    HistoryChangedEventHandler, NavigationCompletedEventHandler, SourceChangedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, HistoryChangedEventHandler,
+    NavigationCompletedEventHandler, SourceChangedEventHandler, TrySuspendCompletedHandler,
     WebResourceRequestedEventHandler,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_L};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::core::{BOOL, Interface, PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
 
@@ -22,8 +23,8 @@ use wry::{WebView, WebViewExtWindows};
 pub enum EngineEvent {
     /// The page address changed (including single-page-app navigations).
     Url(String),
-    /// Ctrl+L / Alt+D / F6 pressed inside the page.
-    FocusBar,
+    /// A browser shortcut (Ctrl+T, Ctrl+L, ...) pressed inside the page.
+    Key(crate::toolbar::BarEvent),
     /// A navigation to this URL failed (not a cancellation).
     Failed(String),
     /// A top-level navigation finished (successfully or not).
@@ -108,18 +109,17 @@ pub fn install_hooks(webview: &WebView, emit: impl Fn(EngineEvent) + Clone + 'st
                     a.KeyEventKind(&mut kind)?;
                     let mut key = 0u32;
                     a.VirtualKey(&mut key)?;
-                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                    let hit = match kind {
-                        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN => {
-                            (ctrl && key == VK_L.0 as u32) || key == 0x75 // F6
-                        }
-                        // Alt+D arrives as a "system" key.
-                        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => key == 'D' as u32,
-                        _ => false,
+                    // Alt combinations arrive as "system" keys.
+                    let alt = match kind {
+                        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN => false,
+                        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => true,
+                        _ => return Ok(()),
                     };
-                    if hit {
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    if let Some(cmd) = crate::toolbar::shortcut(key, ctrl, shift, alt) {
                         a.SetHandled(true)?;
-                        e(EngineEvent::FocusBar);
+                        e(EngineEvent::Key(cmd));
                     }
                     Ok(())
                 })),
@@ -238,5 +238,49 @@ pub fn navigate(webview: &WebView, nav: Nav) {
             Nav::Forward => core.GoForward(),
             Nav::Stop => core.Stop(),
         };
+    }
+}
+
+/// Suspends a hidden tab's page (WebView2 frees most of its memory and
+/// stops its timers). Showing the tab resumes it automatically.
+pub fn try_suspend(webview: &WebView) {
+    // SAFETY: plain COM calls on our own webview, on the UI thread.
+    unsafe {
+        if let Ok(core) = webview.webview().cast::<ICoreWebView2_3>() {
+            let _ = core.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        }
+    }
+}
+
+/// Is the page playing sound? Such tabs are never unloaded.
+pub fn playing_audio(webview: &WebView) -> bool {
+    let mut playing = BOOL(0);
+    // SAFETY: plain COM query on our own webview.
+    unsafe {
+        if let Ok(core) = webview.webview().cast::<ICoreWebView2_8>() {
+            let _ = core.IsDocumentPlayingAudio(&mut playing);
+        }
+    }
+    playing.as_bool()
+}
+
+/// Deletes everything an origin stored (cookies, storage, cache) from the
+/// in-memory profile, via the DevTools protocol. Used when a site's last
+/// tab closes.
+pub fn clear_site_data(webview: &WebView, origin: &str) {
+    let core = webview.webview();
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let method = wide("Storage.clearDataForOrigin");
+    let params = wide(&format!(
+        "{{\"origin\":{},\"storageTypes\":\"all\"}}",
+        crate::shield::js_string(origin)
+    ));
+    // SAFETY: COM call on our own webview; the buffers outlive the call.
+    unsafe {
+        let _ = core.CallDevToolsProtocolMethod(
+            windows::core::PCWSTR(method.as_ptr()),
+            windows::core::PCWSTR(params.as_ptr()),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        );
     }
 }
