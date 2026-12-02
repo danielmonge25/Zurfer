@@ -3,3 +3,4 @@
 /poc/results/shots/*.png
 *.pdb
 /poc/results/*.log
+/dist
