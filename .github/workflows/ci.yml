@@ -27,7 +27,7 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Timing tests (release)
-        run: cargo test --release -p zurfer -- --ignored
+        run: cargo test --release -p zurfer
       - name: Release build
         run: cargo build --workspace --release
       - name: Binary size
