@@ -4,7 +4,8 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: Phase 0 (engine evaluation).** No usable browser yet. See
+> **Status: Phase 0 (engine evaluation).** No usable browser yet. The
+> recommended engine is WebView2 via `wry`; see
 > [docs/phase0-engine-evaluation.md](docs/phase0-engine-evaluation.md).
 
 ## What Zurfer is
