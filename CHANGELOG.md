@@ -6,6 +6,26 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+### Added
+
+- Settings in `%APPDATA%\Zurfer\config.toml` (search engine, blocking,
+  list updates, tab freeze/unload timers, renderer process cap, theme,
+  download folder), read by a small built-in parser.
+- The ⋯ menu (native): new tab, reopen closed tab, blocking on/off, search
+  engine, theme, encrypted DNS (opens the Windows setting), settings file,
+  about.
+- Light / dark / system theme, switched live, including the colour scheme
+  websites see (`prefers-color-scheme`).
+- Inline address completion from this session's visits (memory only).
+- Search with Brave Search, Startpage or a custom HTTPS URL.
+
+### Notes
+
+- DNS-over-HTTPS cannot be set per app in WebView2 (Chromium's switches are
+  ignored); Windows 11's built-in DoH covers Zurfer.
+
 ## [0.1.0] - 2026-12-02
 
 First release.

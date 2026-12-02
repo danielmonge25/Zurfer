@@ -4,7 +4,7 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.1.0.** A working tabbed browser on WebView2 via `wry`
+> **Status: v0.2.0.** A working tabbed browser on WebView2 via `wry`
 > ([why](docs/phase0-engine-evaluation.md)). Download it from
 > [Releases](https://github.com/danielmonge25/Zurfer/releases).
 
@@ -51,9 +51,38 @@ images, no extra process, no CPU use when idle.
 | Ctrl + / Ctrl − / Ctrl 0 | Zoom |
 | Middle click a tab | Close it |
 
+The address pill completes what you type from the sites you visited this
+session (kept in memory only): type `wi`, see `wikipedia.org`, press Enter.
+
 Links that open a new window open in a new tab. Tabs you have not looked at
 for 2 minutes are suspended, and after 10 minutes unloaded (they reload when
 you click them); tabs playing sound are left alone.
+
+## Settings
+
+The **⋯** button opens a small native menu: blocking on/off, search engine
+(DuckDuckGo, Brave Search, Startpage), theme (system / light / dark, applied
+immediately, including the colour scheme websites see), encrypted DNS, and
+"Open settings file". Settings live in one human-readable file,
+`%APPDATA%\Zurfer\config.toml`, written only when you change something:
+
+```toml
+search = "duckduckgo"   # duckduckgo | brave | startpage | an https:// URL with %s
+blocking = true
+list_updates = true     # weekly filter-list updates
+freeze_minutes = 2      # suspend hidden tabs (0 = never)
+unload_minutes = 10     # unload hidden tabs (0 = never)
+max_renderers = 4       # renderer process cap (restart to apply)
+theme = "system"        # system | light | dark
+download_folder = ""    # empty = Windows Downloads
+```
+
+**Encrypted DNS (DNS-over-HTTPS):** the WebView2 engine resolves names
+through Windows and offers no way for an app to set its own DoH server
+(tested: Chromium's DoH switches have no effect in WebView2). Windows 11 has
+built-in DoH for all apps; the menu item opens that page. Choose your
+connection's DNS settings, set the server to `9.9.9.9` (Quad9) and
+"Encrypted only (DNS over HTTPS)".
 
 ## Privacy guarantees
 

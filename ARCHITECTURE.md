@@ -13,6 +13,7 @@ src/
   win.rs      WebView2 glue: events, shortcuts, request blocking, scripts
   shield.rs   ad/tracker blocking with adblock-rust (no platform code)
   url.rs      address input, tracking-parameter removal, HTTPS upgrade
+  config.rs   config.toml reader/writer (no platform code)
 build.rs      compiles + deflates lists/, draws and embeds the icon
 lists/        bundled filter lists (see lists/README.md)
 scripts/      list updates, uBlock Origin scriptlet extraction, licence list
