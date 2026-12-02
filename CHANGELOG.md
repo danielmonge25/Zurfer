@@ -8,6 +8,10 @@ All notable changes to Zurfer are listed here. The format follows
 
 ### Added
 
+- Ad and tracker blocking (adblock-rust): EasyList, EasyPrivacy, EasyList
+  Cookie and uBlock Origin lists compiled in at build time; network blocking,
+  element hiding, uBlock Origin scriptlets, ad pop-ups dropped; blocked count
+  in the window title.
 - Browser window with a native address bar (search with DuckDuckGo),
   Ctrl+L / Alt+D / F6 to focus it.
 - Private by default: InPrivate engine mode, temporary profile wiped on exit

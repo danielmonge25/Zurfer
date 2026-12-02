@@ -34,11 +34,25 @@ services. These are deliberate non-goals.
 | Ctrl+F | Find in page |
 | Ctrl + / Ctrl − / Ctrl 0 | Zoom |
 
-Already in place: InPrivate engine mode (cookies and site data in memory
-only), temporary profile deleted on exit (and after a crash, on next start),
-HTTPS-only with a one-click "continue over HTTP", tracking parameters
-(`utm_*`, `fbclid`, `gclid`, ...) removed from every address, Edge tracking
-prevention at "strict", no password saving or autofill.
+Already in place:
+
+- **Ad and tracker blocking** with [adblock-rust](https://github.com/brave/adblock-rust)
+  and EasyList, EasyPrivacy, EasyList Cookie and uBlock Origin's lists:
+  network blocking, element hiding, and uBlock Origin's scriptlets against
+  anti-adblock tricks. Pop-up windows to ad networks are dropped. The window
+  title shows how many requests were blocked. Lists are compiled into the
+  binary at build time ([lists/](lists/README.md)); scores 97/100 on
+  adblock-tester.com.
+- **Private:** InPrivate engine mode (cookies and site data in memory only),
+  temporary profile deleted on exit (and after a crash, on next start), no
+  password saving or autofill, Edge tracking prevention at "strict".
+- **HTTPS-only** with a one-click "continue over HTTP".
+- **Tracking parameters** (`utm_*`, `fbclid`, `gclid`, ...) removed from every
+  address.
+
+Size and memory (release build, Windows 11): `zurfer.exe` 5.8 MB, of which
+3.4 MB is the compressed filter lists; idle RAM 11 MB for Zurfer's process
+plus ~62 MB for the WebView2 engine.
 
 ## Privacy guarantees
 
@@ -57,6 +71,9 @@ Build Tools with the C++ workload, and the Windows 11 SDK.
 ```sh
 cargo build --release
 ```
+
+Refresh the bundled filter lists with `sh scripts/update-lists.sh` (needs
+`curl` and Python), then rebuild.
 
 ## Benchmarks
 
