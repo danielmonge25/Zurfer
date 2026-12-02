@@ -30,8 +30,9 @@ const TRACKING_PARAMS: [&str; 20] = [
 ];
 
 /// Turns address-bar text into a URL: a full URL is kept, something that
-/// looks like a host gets `https://`, anything else becomes a DuckDuckGo search.
-pub fn from_input(input: &str) -> String {
+/// looks like a host gets `https://`, anything else becomes a search with
+/// `search` (a URL template with `%s` for the query).
+pub fn from_input(input: &str, search: &str) -> String {
     let s = input.trim();
     if s.contains("://") || s.starts_with("about:") {
         return s.to_string();
@@ -42,7 +43,7 @@ pub fn from_input(input: &str) -> String {
     if is_host {
         format!("https://{s}")
     } else {
-        format!("https://duckduckgo.com/?q={}", encode(s))
+        search.replacen("%s", &encode(s), 1)
     }
 }
 
@@ -128,19 +129,24 @@ fn encode(s: &str) -> String {
 mod tests {
     use super::*;
 
+    const DDG: &str = "https://duckduckgo.com/?q=%s";
+
     #[test]
     fn input_becomes_url_or_search() {
-        assert_eq!(from_input("example.com"), "https://example.com");
-        assert_eq!(from_input(" https://a.b/c "), "https://a.b/c");
-        assert_eq!(from_input("localhost:8080/x"), "https://localhost:8080/x");
+        assert_eq!(from_input("example.com", DDG), "https://example.com");
+        assert_eq!(from_input(" https://a.b/c ", DDG), "https://a.b/c");
         assert_eq!(
-            from_input("rust lang"),
+            from_input("localhost:8080/x", DDG),
+            "https://localhost:8080/x"
+        );
+        assert_eq!(
+            from_input("rust lang", DDG),
             "https://duckduckgo.com/?q=rust+lang"
         );
-        assert_eq!(from_input("c++"), "https://duckduckgo.com/?q=c%2B%2B");
-        assert_eq!(from_input("about:blank"), "about:blank");
+        assert_eq!(from_input("c++", DDG), "https://duckduckgo.com/?q=c%2B%2B");
+        assert_eq!(from_input("about:blank", DDG), "about:blank");
         // Never run script typed into the address bar.
-        assert!(from_input("javascript:alert(1)").starts_with("https://duckduckgo.com/"));
+        assert!(from_input("javascript:alert(1)", DDG).starts_with("https://duckduckgo.com/"));
     }
 
     #[test]

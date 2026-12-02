@@ -46,6 +46,22 @@ pub enum BarEvent {
     ReopenTab,
     /// Toggle blocking for the current site.
     Shield,
+    /// The ... button: the app shows its menu (see `Toolbar::show_menu`).
+    Menu,
+}
+
+/// One entry of the ... menu.
+pub enum MenuEntry {
+    Item {
+        id: u32,
+        label: String,
+        checked: bool,
+    },
+    Sub {
+        label: String,
+        items: Vec<MenuEntry>,
+    },
+    Separator,
 }
 
 /// Height of the tab row and the toolbar, in logical pixels.
@@ -70,6 +86,7 @@ const ICON_STOP: &str = "\u{E711}";
 const ICON_SHIELD: &str = "\u{EA18}";
 const ICON_CLOSE: &str = "\u{E8BB}";
 const ICON_ADD: &str = "\u{E710}";
+const ICON_MORE: &str = "\u{E712}";
 
 /// Maps a key press to a browser command. Shared by the address pill and
 /// the page (WebView2's accelerator-key event), so shortcuts work anywhere.
@@ -161,6 +178,7 @@ enum Item {
     Forward,
     Reload,
     Shield,
+    Menu,
 }
 
 struct State {
@@ -191,6 +209,10 @@ struct State {
     url: String,
     focused: bool,
     select_on_click: bool,
+    /// Visited sites and pages this session (RAM only), most recent first,
+    /// for inline completion in the address pill.
+    hosts: Vec<String>,
+    pages: Vec<String>,
     on_event: Box<dyn Fn(BarEvent)>,
 }
 
@@ -283,6 +305,8 @@ impl Toolbar {
                 url: String::new(),
                 focused: false,
                 select_on_click: false,
+                hosts: Vec::new(),
+                pages: Vec::new(),
                 on_event: Box::new(on_event),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
@@ -407,6 +431,94 @@ impl Toolbar {
         (s.tabs, s.active) = (tabs, active);
         s.invalidate();
     }
+
+    /// Remembers a visited address for inline completion (this session).
+    pub fn add_visit(&self, url: &str) {
+        if !url.starts_with("http") {
+            return;
+        }
+        let s = self.state();
+        let page = url::display(url).to_string();
+        let host = page.split(['/', '?', '#']).next().unwrap_or("").to_string();
+        for (list, item) in [(&mut s.hosts, host), (&mut s.pages, page)] {
+            list.retain(|x| *x != item);
+            list.insert(0, item);
+            list.truncate(500);
+        }
+    }
+
+    /// Switches between the dark and light palettes.
+    pub fn set_dark(&self, dark: bool) {
+        let s = self.state();
+        s.pal = if dark { DARK } else { LIGHT };
+        // SAFETY: replacing our own brushes and colours on the UI thread.
+        unsafe {
+            let _ = DeleteObject(s.pill_brush.into());
+            let _ = DeleteObject(s.pill_focus_brush.into());
+            s.pill_brush = CreateSolidBrush(s.pal.pill);
+            s.pill_focus_brush = CreateSolidBrush(s.pal.pill_focus);
+            if let Ok(parent) = GetParent(s.hwnd) {
+                set_dwm_color(parent, DWMWA_CAPTION_COLOR, s.pal.strip);
+                set_dwm_color(parent, DWMWA_TEXT_COLOR, s.pal.muted);
+            }
+            let _ = InvalidateRect(Some(s.edit), None, true);
+        }
+        s.invalidate();
+    }
+
+    /// Shows the ... menu under its button; returns the chosen item's id.
+    pub fn show_menu(&self, entries: &[MenuEntry]) -> Option<u32> {
+        let s = self.state();
+        // SAFETY: a popup menu owned and destroyed here, on the UI thread.
+        unsafe {
+            let menu = build_menu(entries)?;
+            let r = s.menu_rect();
+            let mut pt = windows::Win32::Foundation::POINT {
+                x: r.right,
+                y: r.bottom,
+            };
+            let _ = ClientToScreen(s.hwnd, &mut pt);
+            let id = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+                pt.x,
+                pt.y,
+                None,
+                s.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            (id.0 > 0).then_some(id.0 as u32)
+        }
+    }
+}
+
+/// SAFETY: plain menu construction; the caller destroys the returned menu
+/// (submenus are destroyed with it).
+unsafe fn build_menu(entries: &[MenuEntry]) -> Option<HMENU> {
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for e in entries {
+            let _ = match e {
+                MenuEntry::Item { id, label, checked } => {
+                    let flags = if *checked {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
+                    AppendMenuW(menu, flags, *id as usize, PCWSTR(wide.as_ptr()))
+                }
+                MenuEntry::Sub { label, items } => {
+                    let sub = build_menu(items)?;
+                    let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
+                    AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(wide.as_ptr()))
+                }
+                MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, None),
+            };
+        }
+        Some(menu)
+    }
 }
 
 impl State {
@@ -479,9 +591,19 @@ impl State {
 
     fn shield_rect(&self) -> RECT {
         RECT {
-            left: self.width - self.px(72.0),
+            left: self.width - self.px(110.0),
             top: self.tabs_bottom() + self.px(5.0),
-            right: self.width - self.px(10.0),
+            right: self.width - self.px(46.0),
+            bottom: self.height - self.px(5.0),
+        }
+    }
+
+    fn menu_rect(&self) -> RECT {
+        let left = self.width - self.px(42.0);
+        RECT {
+            left,
+            top: self.tabs_bottom() + self.px(5.0),
+            right: left + self.px(32.0),
             bottom: self.height - self.px(5.0),
         }
     }
@@ -490,9 +612,24 @@ impl State {
         RECT {
             left: self.px(118.0),
             top: self.tabs_bottom() + self.px(6.0),
-            right: self.width - self.px(80.0),
+            right: self.width - self.px(118.0),
             bottom: self.height - self.px(6.0),
         }
+    }
+
+    /// Completes `typed` from this session's visits: sites first, then pages.
+    fn complete(&self, typed: &str) -> Option<&str> {
+        let t = typed.to_lowercase();
+        let t = t.strip_prefix("https://").unwrap_or(&t);
+        let t = t.strip_prefix("www.").unwrap_or(t);
+        if t.is_empty() {
+            return None;
+        }
+        self.hosts
+            .iter()
+            .chain(&self.pages)
+            .find(|c| c.len() > t.len() && c.to_lowercase().starts_with(t))
+            .map(|c| &c[t.len()..])
     }
 
     fn item_at(&self, x: i32, y: i32) -> Item {
@@ -511,6 +648,9 @@ impl State {
         }
         if inside(self.shield_rect()) {
             return Item::Shield;
+        }
+        if inside(self.menu_rect()) {
+            return Item::Menu;
         }
         [Item::Back, Item::Forward, Item::Reload]
             .into_iter()
@@ -666,6 +806,15 @@ impl State {
                 ..r
             };
             text(hdc, &label, label_r, DT_LEFT);
+
+            // The ... menu button.
+            let m = self.menu_rect();
+            if self.hover == Item::Menu {
+                round_rect(hdc, m, self.px(8.0), p.hover, p.hover, 0);
+            }
+            SelectObject(hdc, self.icon_font.into());
+            SetTextColor(hdc, p.text);
+            text(hdc, ICON_MORE, m, DT_CENTER);
             SelectObject(hdc, old_font);
 
             // Loading line along the bottom edge.
@@ -704,6 +853,7 @@ impl State {
             Item::Reload if self.loading => BarEvent::Stop,
             Item::Reload => BarEvent::Reload,
             Item::Shield => BarEvent::Shield,
+            Item::Menu => BarEvent::Menu,
             _ => return,
         };
         (self.on_event)(event);
@@ -883,6 +1033,23 @@ extern "system" fn edit_proc(
             // Swallow the characters of handled keys: no beep, no tab char.
             WM_CHAR if matches!(wp.0, 0x0D | 0x0A | 0x1B | 0x01 | 0x09 | 0x14 | 0x17) => {
                 return LRESULT(0);
+            }
+            // Typing a character: complete inline from this session's visits,
+            // with the added part selected so the next key replaces it.
+            WM_CHAR if wp.0 >= 0x20 && !ctrl => {
+                let r = DefSubclassProc(hwnd, msg, wp, lp);
+                let typed = text_of(hwnd);
+                let sel = SendMessageW(hwnd, EM_GETSEL, None, None).0 as u32;
+                let caret = (sel >> 16) as usize;
+                if caret == typed.encode_utf16().count()
+                    && let Some(rest) = s.complete(&typed)
+                {
+                    let full = format!("{typed}{rest}");
+                    set_text(hwnd, &full);
+                    let (a, b) = (caret, full.encode_utf16().count());
+                    SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(a)), Some(LPARAM(b as isize)));
+                }
+                return r;
             }
             WM_SETFOCUS => {
                 s.focused = true;

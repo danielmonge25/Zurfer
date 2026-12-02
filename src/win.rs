@@ -284,3 +284,83 @@ pub fn clear_site_data(webview: &WebView, origin: &str) {
         );
     }
 }
+
+/// Profile settings shared by all tabs: the colour scheme websites see
+/// (`None` = follow Windows) and the download folder (empty = Windows').
+pub fn configure_profile(webview: &WebView, dark: Option<bool>, download_folder: &str) {
+    let scheme = match dark {
+        None => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        Some(false) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        Some(true) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    };
+    // SAFETY: plain COM calls on our own webview; the buffer outlives them.
+    unsafe {
+        let Ok(profile) = webview
+            .webview()
+            .cast::<ICoreWebView2_13>()
+            .and_then(|c| c.Profile())
+        else {
+            return;
+        };
+        let _ = profile.SetPreferredColorScheme(scheme);
+        // InPrivate profiles ignore the preferred scheme for page content
+        // (only scrollbars/dialogs follow), so also emulate the media
+        // feature through the DevTools protocol, per tab. "" = follow Windows.
+        let value = match dark {
+            None => "",
+            Some(false) => "light",
+            Some(true) => "dark",
+        };
+        let method: Vec<u16> = "Emulation.setEmulatedMedia"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let params: Vec<u16> = format!(
+            "{{\"features\":[{{\"name\":\"prefers-color-scheme\",\"value\":\"{value}\"}}]}}"
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect();
+        let _ = webview.webview().CallDevToolsProtocolMethod(
+            windows::core::PCWSTR(method.as_ptr()),
+            windows::core::PCWSTR(params.as_ptr()),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        );
+        if !download_folder.is_empty() {
+            let wide: Vec<u16> = download_folder.encode_utf16().chain([0]).collect();
+            let _ = profile.SetDefaultDownloadFolderPath(windows::core::PCWSTR(wide.as_ptr()));
+        }
+    }
+}
+
+/// Opens a file or `ms-settings:` page with its default handler.
+pub fn open_external(target: &str) {
+    let wide: Vec<u16> = target.encode_utf16().chain([0]).collect();
+    // SAFETY: plain shell call; the buffer outlives it.
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// A plain information box.
+pub fn message_box(owner: isize, title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (t, m) = (wide(title), wide(text));
+    // SAFETY: modal box; the buffers outlive the call.
+    unsafe {
+        MessageBoxW(
+            Some(windows::Win32::Foundation::HWND(owner as _)),
+            windows::core::PCWSTR(m.as_ptr()),
+            windows::core::PCWSTR(t.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
