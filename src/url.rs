@@ -96,6 +96,19 @@ pub fn host(url: &str) -> &str {
     authority.split(':').next().unwrap_or(authority)
 }
 
+/// The address as shown when the bar is not focused: no `https://`, no
+/// `www.`, no lone trailing `/`. Plain `http://` stays visible as a warning.
+pub fn display(url: &str) -> &str {
+    if url.starts_with("about:") || url.starts_with("data:") {
+        return "";
+    }
+    let s = url.strip_prefix("https://").unwrap_or(url);
+    let s = s.strip_prefix("www.").unwrap_or(s);
+    s.strip_suffix('/')
+        .filter(|r| !r.contains('/'))
+        .unwrap_or(s)
+}
+
 /// Percent-encodes a search query (`application/x-www-form-urlencoded`).
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
@@ -157,6 +170,14 @@ mod tests {
         assert_eq!(upgrade("https://a.com"), None);
         assert_eq!(upgrade("http://localhost:3000/"), None);
         assert_eq!(upgrade("http://127.0.0.1/"), None);
+    }
+
+    #[test]
+    fn display_is_clean() {
+        assert_eq!(display("https://www.youtube.com/"), "youtube.com");
+        assert_eq!(display("https://github.com/a/b/"), "github.com/a/b/");
+        assert_eq!(display("http://neverssl.com/"), "http://neverssl.com/");
+        assert_eq!(display("about:blank"), "");
     }
 
     #[test]
