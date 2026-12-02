@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The toolbar: one custom-drawn Win32 window holding back / forward /
-//! reload, the address pill (a native EDIT control), the shield count and a
-//! thin loading line. Plain GDI and Windows' own icon font: no images, no
+//! The browser chrome: one custom-drawn Win32 window with a compact tab
+//! row on top and the toolbar below it (back / forward / reload, the address
+//! pill, the shield). Plain GDI and Windows' own icon font: no images, no
 //! extra process, a few KB of code. It animates only while a page loads.
 
 use std::ffi::c_void;
@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL,
+    GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_MENU,
+    VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -24,7 +25,8 @@ use windows::core::{PCWSTR, w};
 
 use crate::url;
 
-/// What the user did in the toolbar.
+/// What the user did in the chrome (or with a keyboard shortcut).
+#[derive(Debug, Clone, PartialEq)]
 pub enum BarEvent {
     /// Pressed Enter in the address pill with this text.
     Go(String),
@@ -34,10 +36,23 @@ pub enum BarEvent {
     Forward,
     Reload,
     Stop,
+    FocusAddress,
+    NewTab,
+    CloseTab(usize),
+    CloseActiveTab,
+    SelectTab(usize),
+    NextTab,
+    PrevTab,
+    ReopenTab,
+    /// Toggle blocking for the current site.
+    Shield,
 }
 
-/// Toolbar height in logical pixels.
-pub const HEIGHT: f64 = 44.0;
+/// Height of the tab row and the toolbar, in logical pixels.
+const TABS: f64 = 32.0;
+const BAR: f64 = 42.0;
+/// Total chrome height in logical pixels.
+pub const HEIGHT: f64 = TABS + BAR;
 
 // Messages from winuser.h / commctrl.h; defined here to avoid the large
 // `Win32_UI_Controls` feature for four constants.
@@ -53,10 +68,42 @@ const ICON_FORWARD: &str = "\u{E72A}";
 const ICON_RELOAD: &str = "\u{E72C}";
 const ICON_STOP: &str = "\u{E711}";
 const ICON_SHIELD: &str = "\u{EA18}";
+const ICON_CLOSE: &str = "\u{E8BB}";
+const ICON_ADD: &str = "\u{E710}";
+
+/// Maps a key press to a browser command. Shared by the address pill and
+/// the page (WebView2's accelerator-key event), so shortcuts work anywhere.
+pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BarEvent> {
+    const TAB: u32 = 0x09;
+    const PGUP: u32 = 0x21;
+    const PGDN: u32 = 0x22;
+    const F4: u32 = 0x73;
+    const F6: u32 = 0x75;
+    Some(match (vk, ctrl, shift, alt) {
+        (0x4C, true, false, false) | (F6, false, false, false) | (0x44, false, false, true) => {
+            BarEvent::FocusAddress // Ctrl+L, F6, Alt+D
+        }
+        (0x54, true, false, false) => BarEvent::NewTab, // Ctrl+T
+        (0x54, true, true, false) => BarEvent::ReopenTab, // Ctrl+Shift+T
+        (0x57, true, false, false) | (F4, true, false, false) => BarEvent::CloseActiveTab,
+        (TAB, true, false, false) | (PGDN, true, false, false) => BarEvent::NextTab,
+        (TAB, true, true, false) | (PGUP, true, false, false) => BarEvent::PrevTab,
+        (0x31..=0x38, true, false, false) => BarEvent::SelectTab((vk - 0x31) as usize),
+        (0x39, true, false, false) => BarEvent::SelectTab(usize::MAX), // Ctrl+9: last
+        _ => return None,
+    })
+}
+
+/// What the tab row shows for one tab.
+pub struct TabInfo {
+    pub title: String,
+    pub loading: bool,
+}
 
 /// Neo-minimal palette: graphite surfaces, one teal accent.
 #[derive(Clone, Copy)]
 struct Palette {
+    strip: COLORREF,
     bg: COLORREF,
     pill: COLORREF,
     pill_focus: COLORREF,
@@ -72,7 +119,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 }
 
 const DARK: Palette = Palette {
-    bg: rgb(20, 21, 25),
+    strip: rgb(13, 14, 17),
+    bg: rgb(22, 23, 27),
     pill: rgb(34, 35, 40),
     pill_focus: rgb(40, 41, 47),
     text: rgb(232, 232, 236),
@@ -83,31 +131,36 @@ const DARK: Palette = Palette {
 };
 
 const LIGHT: Palette = Palette {
-    bg: rgb(243, 243, 246),
+    strip: rgb(228, 229, 234),
+    bg: rgb(246, 246, 248),
     pill: rgb(255, 255, 255),
     pill_focus: rgb(255, 255, 255),
     text: rgb(27, 27, 31),
     muted: rgb(107, 109, 117),
-    hover: rgb(228, 228, 233),
+    hover: rgb(232, 232, 237),
     accent: rgb(13, 148, 136),
     line: rgb(222, 222, 228),
 };
 
-/// Background colour for the page area, matching the chrome.
+/// Background colour for Zurfer's own pages, matching the chrome.
 pub fn page_background(dark: bool) -> (u8, u8, u8, u8) {
     if dark {
-        (20, 21, 25, 255)
+        (22, 23, 27, 255)
     } else {
         (255, 255, 255, 255)
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
     None,
+    Tab(usize),
+    Close(usize),
+    NewTab,
     Back,
     Forward,
     Reload,
+    Shield,
 }
 
 struct State {
@@ -117,33 +170,38 @@ struct State {
     pill_brush: HBRUSH,
     pill_focus_brush: HBRUSH,
     ui_font: HFONT,
+    small_font: HFONT,
     icon_font: HFONT,
+    small_icon_font: HFONT,
     scale: f64,
     width: i32,
     height: i32,
     hover: Item,
     pressed: Item,
     tracking: bool,
+    tabs: Vec<TabInfo>,
+    active: usize,
     can_back: bool,
     can_forward: bool,
     loading: bool,
     progress: f64,
     target: f64,
     blocked: usize,
+    shield_off: bool,
     url: String,
     focused: bool,
     select_on_click: bool,
     on_event: Box<dyn Fn(BarEvent)>,
 }
 
-/// Handle to the toolbar. The state lives as long as the window (the whole
+/// Handle to the chrome. The state lives as long as the window (the whole
 /// process), so it is intentionally never freed.
 pub struct Toolbar {
     state: *mut State,
 }
 
 impl Toolbar {
-    /// Creates the toolbar inside `parent` (a tao window handle) and colours
+    /// Creates the chrome inside `parent` (a tao window handle) and colours
     /// the parent's title bar to match (Windows 11; ignored on Windows 10).
     pub fn new(parent: isize, dark: bool, on_event: impl Fn(BarEvent) + 'static) -> Toolbar {
         let parent = HWND(parent as _);
@@ -153,7 +211,7 @@ impl Toolbar {
         unsafe {
             let instance = GetModuleHandleW(None).expect("module handle");
             let class = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
+                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(toolbar_proc),
                 hInstance: instance.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -204,19 +262,24 @@ impl Toolbar {
                 pill_brush: CreateSolidBrush(pal.pill),
                 pill_focus_brush: CreateSolidBrush(pal.pill_focus),
                 ui_font: HFONT::default(),
+                small_font: HFONT::default(),
                 icon_font: HFONT::default(),
+                small_icon_font: HFONT::default(),
                 scale: 1.0,
                 width: 0,
                 height: 0,
                 hover: Item::None,
                 pressed: Item::None,
                 tracking: false,
+                tabs: Vec::new(),
+                active: 0,
                 can_back: false,
                 can_forward: false,
                 loading: false,
                 progress: 0.0,
                 target: 0.0,
                 blocked: 0,
+                shield_off: false,
                 url: String::new(),
                 focused: false,
                 select_on_click: false,
@@ -224,7 +287,7 @@ impl Toolbar {
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             let _ = SetWindowSubclass(edit, Some(edit_proc), 1, state as usize);
-            set_dwm_color(parent, DWMWA_CAPTION_COLOR, pal.bg);
+            set_dwm_color(parent, DWMWA_CAPTION_COLOR, pal.strip);
             set_dwm_color(parent, DWMWA_TEXT_COLOR, pal.muted);
             Toolbar { state }
         }
@@ -238,7 +301,7 @@ impl Toolbar {
         unsafe { &mut *self.state }
     }
 
-    /// Places the toolbar across the top of the window and sizes its fonts.
+    /// Places the chrome across the top of the window and sizes its fonts.
     pub fn layout(&self, width: u32, height: u32, scale: f64) {
         let s = self.state();
         s.scale = scale;
@@ -246,13 +309,15 @@ impl Toolbar {
         s.height = height as i32;
         // SAFETY: plain GDI/window calls on our own windows.
         unsafe {
-            for f in [s.ui_font, s.icon_font] {
+            for f in [s.ui_font, s.small_font, s.icon_font, s.small_icon_font] {
                 if !f.is_invalid() {
                     let _ = DeleteObject(f.into());
                 }
             }
             s.ui_font = font(w!("Segoe UI"), s.px(14.5));
+            s.small_font = font(w!("Segoe UI"), s.px(12.5));
             s.icon_font = font(w!("Segoe MDL2 Assets"), s.px(15.0));
+            s.small_icon_font = font(w!("Segoe MDL2 Assets"), s.px(9.0));
             SendMessageW(
                 s.edit,
                 WM_SETFONT,
@@ -276,10 +341,13 @@ impl Toolbar {
     /// Shows `url` (cleaned up), unless the user is typing in the pill.
     pub fn set_url(&self, url: &str) {
         let s = self.state();
-        s.url = url.to_string();
-        if !s.focused {
-            set_text(s.edit, url::display(url));
-        }
+        // Internal pages (about:blank) show the empty pill and its hint.
+        s.url = if url.starts_with("about:") {
+            String::new()
+        } else {
+            url.to_string()
+        };
+        set_text(s.edit, if s.focused { &s.url } else { url::display(url) });
     }
 
     /// Focuses the address pill and selects its text (Ctrl+L).
@@ -296,6 +364,9 @@ impl Toolbar {
     /// Starts or ends the loading animation.
     pub fn set_loading(&self, loading: bool) {
         let s = self.state();
+        if loading == s.loading {
+            return;
+        }
         s.loading = loading;
         if loading {
             s.progress = 0.05;
@@ -324,9 +395,16 @@ impl Toolbar {
         s.invalidate();
     }
 
-    pub fn set_blocked(&self, blocked: usize) {
+    /// Blocked requests on this page, and whether blocking is off for it.
+    pub fn set_shield(&self, blocked: usize, off: bool) {
         let s = self.state();
-        s.blocked = blocked;
+        (s.blocked, s.shield_off) = (blocked, off);
+        s.invalidate();
+    }
+
+    pub fn set_tabs(&self, tabs: Vec<TabInfo>, active: usize) {
+        let s = self.state();
+        (s.tabs, s.active) = (tabs, active);
         s.invalidate();
     }
 }
@@ -343,8 +421,53 @@ impl State {
         }
     }
 
+    fn tabs_bottom(&self) -> i32 {
+        self.px(TABS)
+    }
+
+    fn tab_width(&self) -> i32 {
+        let n = self.tabs.len().max(1) as i32;
+        let room = self.width - self.px(8.0) - self.px(40.0);
+        (room / n).clamp(self.px(48.0), self.px(220.0))
+    }
+
+    fn tab_rect(&self, i: usize) -> RECT {
+        let w = self.tab_width();
+        let left = self.px(8.0) + i as i32 * w;
+        RECT {
+            left,
+            top: self.px(6.0),
+            right: left + w - self.px(2.0),
+            bottom: self.tabs_bottom(),
+        }
+    }
+
+    fn close_rect(&self, i: usize) -> RECT {
+        let r = self.tab_rect(i);
+        let size = self.px(20.0);
+        let top = (r.top + r.bottom - size) / 2;
+        RECT {
+            left: r.right - size - self.px(6.0),
+            top,
+            right: r.right - self.px(6.0),
+            bottom: top + size,
+        }
+    }
+
+    fn new_tab_rect(&self) -> RECT {
+        let left = self.tab_rect(self.tabs.len()).left + self.px(2.0);
+        let size = self.px(24.0);
+        let top = (self.px(6.0) + self.tabs_bottom() - size) / 2;
+        RECT {
+            left,
+            top,
+            right: left + size,
+            bottom: top + size,
+        }
+    }
+
     fn button_rect(&self, index: i32) -> RECT {
-        let (size, top) = (self.px(32.0), self.px(6.0));
+        let (size, top) = (self.px(32.0), self.tabs_bottom() + self.px(5.0));
         let left = self.px(8.0) + index * self.px(34.0);
         RECT {
             left,
@@ -357,23 +480,38 @@ impl State {
     fn shield_rect(&self) -> RECT {
         RECT {
             left: self.width - self.px(72.0),
-            top: 0,
+            top: self.tabs_bottom() + self.px(5.0),
             right: self.width - self.px(10.0),
-            bottom: self.height,
+            bottom: self.height - self.px(5.0),
         }
     }
 
     fn pill_rect(&self) -> RECT {
         RECT {
             left: self.px(118.0),
-            top: self.px(7.0),
+            top: self.tabs_bottom() + self.px(6.0),
             right: self.width - self.px(80.0),
-            bottom: self.height - self.px(7.0),
+            bottom: self.height - self.px(6.0),
         }
     }
 
     fn item_at(&self, x: i32, y: i32) -> Item {
         let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        for i in 0..self.tabs.len() {
+            if inside(self.tab_rect(i)) {
+                let close_visible = self.tab_width() > self.px(70.0) || i == self.active;
+                if close_visible && inside(self.close_rect(i)) {
+                    return Item::Close(i);
+                }
+                return Item::Tab(i);
+            }
+        }
+        if inside(self.new_tab_rect()) {
+            return Item::NewTab;
+        }
+        if inside(self.shield_rect()) {
+            return Item::Shield;
+        }
         [Item::Back, Item::Forward, Item::Reload]
             .into_iter()
             .enumerate()
@@ -391,35 +529,96 @@ impl State {
 
     fn paint(&self, hdc: HDC) {
         let p = self.pal;
-        let full = RECT {
-            left: 0,
-            top: 0,
-            right: self.width,
-            bottom: self.height,
-        };
+        let line = self.px(1.0).max(1);
         // SAFETY: drawing into a memory DC we own; every GDI object created
         // here is deleted before returning.
         unsafe {
-            fill(hdc, full, p.bg);
-            let line = self.px(1.0).max(1);
+            fill(hdc, rect(0, 0, self.width, self.tabs_bottom()), p.strip);
             fill(
                 hdc,
-                RECT {
-                    top: self.height - line,
-                    ..full
-                },
+                rect(0, self.tabs_bottom(), self.width, self.height),
+                p.bg,
+            );
+            fill(
+                hdc,
+                rect(0, self.height - line, self.width, self.height),
                 p.line,
             );
-
             SetBkMode(hdc, TRANSPARENT);
-            let old_font = SelectObject(hdc, self.icon_font.into());
+            let old_font = SelectObject(hdc, self.small_font.into());
+
+            // Tab row: the active tab merges into the toolbar below it.
+            let radius = self.px(8.0);
+            for (i, tab) in self.tabs.iter().enumerate() {
+                let r = self.tab_rect(i);
+                let active = i == self.active;
+                if active || self.hover == Item::Tab(i) || self.hover == Item::Close(i) {
+                    let color = if active { p.bg } else { p.hover };
+                    round_rect(
+                        hdc,
+                        RECT {
+                            bottom: r.bottom + radius,
+                            ..r
+                        },
+                        radius,
+                        color,
+                        color,
+                        0,
+                    );
+                    if active {
+                        fill(
+                            hdc,
+                            rect(r.left, r.bottom - radius, r.right, r.bottom),
+                            p.bg,
+                        );
+                    }
+                }
+                let mut text_r = RECT {
+                    left: r.left + self.px(12.0),
+                    right: r.right - self.px(30.0),
+                    ..r
+                };
+                if tab.loading {
+                    let d = self.px(6.0);
+                    let cy = (r.top + r.bottom) / 2;
+                    let dot = rect(text_r.left, cy - d / 2, text_r.left + d, cy + d / 2);
+                    round_rect(hdc, dot, d / 2, p.accent, p.accent, 0);
+                    text_r.left += d + self.px(8.0);
+                }
+                SetTextColor(hdc, if active { p.text } else { p.muted });
+                let title = if tab.title.is_empty() {
+                    "New tab"
+                } else {
+                    &tab.title
+                };
+                text(hdc, title, text_r, DT_LEFT | DT_END_ELLIPSIS);
+                if self.tab_width() > self.px(70.0) || active {
+                    let c = self.close_rect(i);
+                    if self.hover == Item::Close(i) {
+                        round_rect(hdc, c, self.px(4.0), p.pill, p.pill, 0);
+                    }
+                    if active || self.hover == Item::Tab(i) || self.hover == Item::Close(i) {
+                        SelectObject(hdc, self.small_icon_font.into());
+                        text(hdc, ICON_CLOSE, c, DT_CENTER);
+                        SelectObject(hdc, self.small_font.into());
+                    }
+                }
+            }
+            let plus = self.new_tab_rect();
+            if self.hover == Item::NewTab {
+                round_rect(hdc, plus, self.px(6.0), p.hover, p.hover, 0);
+            }
+            SelectObject(hdc, self.small_icon_font.into());
+            SetTextColor(hdc, p.muted);
+            text(hdc, ICON_ADD, plus, DT_CENTER);
+
+            // Toolbar buttons.
+            SelectObject(hdc, self.icon_font.into());
+            let reload_icon = if self.loading { ICON_STOP } else { ICON_RELOAD };
             let icons = [
                 (Item::Back, ICON_BACK),
                 (Item::Forward, ICON_FORWARD),
-                (
-                    Item::Reload,
-                    if self.loading { ICON_STOP } else { ICON_RELOAD },
-                ),
+                (Item::Reload, reload_icon),
             ];
             for (i, (item, icon)) in icons.into_iter().enumerate() {
                 let r = self.button_rect(i as i32);
@@ -427,7 +626,7 @@ impl State {
                 if enabled && self.hover == item {
                     round_rect(hdc, r, self.px(8.0), p.hover, p.hover, 0);
                 }
-                SetTextColor(hdc, if enabled { p.text } else { rgb_dim(p) });
+                SetTextColor(hdc, if enabled { p.text } else { dim(p) });
                 text(hdc, icon, r, DT_CENTER);
             }
 
@@ -439,49 +638,41 @@ impl State {
             };
             round_rect(hdc, self.pill_rect(), self.px(10.0), fill_c, border, line);
 
-            // Shield: blocked requests on this page.
+            // Shield: blocked requests on this page (click: off for site).
             let r = self.shield_rect();
-            SetTextColor(hdc, if self.blocked > 0 { p.accent } else { p.muted });
-            text(
-                hdc,
-                ICON_SHIELD,
-                RECT {
-                    right: r.left + self.px(22.0),
-                    ..r
-                },
-                DT_CENTER,
-            );
-            SelectObject(hdc, self.ui_font.into());
-            let count = if self.blocked > 0 {
-                self.blocked.to_string()
-            } else {
-                String::new()
+            if self.hover == Item::Shield {
+                round_rect(hdc, r, self.px(8.0), p.hover, p.hover, 0);
+            }
+            let color = match (self.shield_off, self.blocked) {
+                (true, _) => dim(p),
+                (false, 0) => p.muted,
+                _ => p.accent,
             };
-            text(
-                hdc,
-                &count,
-                RECT {
-                    left: r.left + self.px(26.0),
-                    ..r
-                },
-                DT_LEFT,
-            );
+            SetTextColor(hdc, color);
+            let icon_r = RECT {
+                left: r.left + self.px(6.0),
+                right: r.left + self.px(28.0),
+                ..r
+            };
+            text(hdc, ICON_SHIELD, icon_r, DT_CENTER);
+            SelectObject(hdc, self.ui_font.into());
+            let label = match (self.shield_off, self.blocked) {
+                (true, _) => "off".to_string(),
+                (false, 0) => String::new(),
+                (false, n) => n.to_string(),
+            };
+            let label_r = RECT {
+                left: r.left + self.px(32.0),
+                ..r
+            };
+            text(hdc, &label, label_r, DT_LEFT);
             SelectObject(hdc, old_font);
 
             // Loading line along the bottom edge.
             if self.progress > 0.0 {
                 let w = (self.width as f64 * self.progress.min(1.0)) as i32;
                 let h = self.px(2.0).max(2);
-                fill(
-                    hdc,
-                    RECT {
-                        left: 0,
-                        top: self.height - h,
-                        right: w,
-                        bottom: self.height,
-                    },
-                    p.accent,
-                );
+                fill(hdc, rect(0, self.height - h, w, self.height), p.accent);
             }
         }
     }
@@ -505,23 +696,41 @@ impl State {
 
     fn click(&self, item: Item) {
         let event = match item {
+            Item::Tab(i) => BarEvent::SelectTab(i),
+            Item::Close(i) => BarEvent::CloseTab(i),
+            Item::NewTab => BarEvent::NewTab,
             Item::Back if self.can_back => BarEvent::Back,
             Item::Forward if self.can_forward => BarEvent::Forward,
             Item::Reload if self.loading => BarEvent::Stop,
             Item::Reload => BarEvent::Reload,
+            Item::Shield => BarEvent::Shield,
             _ => return,
         };
         (self.on_event)(event);
     }
 }
 
-fn rgb_dim(p: Palette) -> COLORREF {
+fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+fn dim(p: Palette) -> COLORREF {
     // Disabled icons: halfway between muted and background.
     let mix = |shift: u32| (((p.muted.0 >> shift) & 0xFF) + ((p.bg.0 >> shift) & 0xFF)) / 2;
     COLORREF(mix(0) | mix(8) << 8 | mix(16) << 16)
 }
 
-/// The toolbar window: painting, hover, clicks, animation, pill colours.
+fn key_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+    // SAFETY: plain keyboard state query.
+    unsafe { GetKeyState(vk.0 as i32) < 0 }
+}
+
+/// The chrome window: painting, hover, clicks, animation, pill colours.
 extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: GWLP_USERDATA holds the leaked `State` (or 0 during creation).
     unsafe {
@@ -580,8 +789,13 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             WM_LBUTTONDOWN => {
                 s.pressed = s.item_at(x, y);
                 let pill = s.pill_rect();
-                if s.pressed == Item::None && x >= pill.left && x < pill.right {
+                if s.pressed == Item::None && x >= pill.left && x < pill.right && y >= pill.top {
                     let _ = SetFocus(Some(s.edit));
+                }
+                // Tabs switch on press, like other browsers.
+                if let Item::Tab(i) = s.pressed {
+                    (s.on_event)(BarEvent::SelectTab(i));
+                    s.pressed = Item::None;
                 }
                 LRESULT(0)
             }
@@ -593,6 +807,18 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 s.pressed = Item::None;
                 LRESULT(0)
             }
+            // Middle click closes a tab.
+            WM_MBUTTONUP => {
+                if let Item::Tab(i) | Item::Close(i) = s.item_at(x, y) {
+                    (s.on_event)(BarEvent::CloseTab(i));
+                }
+                LRESULT(0)
+            }
+            // Double click on the empty tab row opens a new tab.
+            WM_LBUTTONDBLCLK if y < s.tabs_bottom() && s.item_at(x, y) == Item::None => {
+                (s.on_event)(BarEvent::NewTab);
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == ANIMATION_TIMER => {
                 s.tick();
                 LRESULT(0)
@@ -600,26 +826,21 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             WM_CTLCOLOREDIT => {
                 let hdc = HDC(wp.0 as _);
                 SetTextColor(hdc, s.pal.text);
-                SetBkColor(
-                    hdc,
-                    if s.focused {
-                        s.pal.pill_focus
-                    } else {
-                        s.pal.pill
-                    },
-                );
-                LRESULT(if s.focused {
-                    s.pill_focus_brush.0
+                let (color, brush) = if s.focused {
+                    (s.pal.pill_focus, s.pill_focus_brush)
                 } else {
-                    s.pill_brush.0
-                } as isize)
+                    (s.pal.pill, s.pill_brush)
+                };
+                SetBkColor(hdc, color);
+                LRESULT(brush.0 as isize)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
 }
 
-/// Address pill keys and focus: Enter, Escape, Ctrl+A, full URL on focus.
+/// Address pill keys and focus: Enter, Escape, Ctrl+A, browser shortcuts,
+/// full URL on focus.
 extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,
@@ -631,21 +852,38 @@ extern "system" fn edit_proc(
     // SAFETY: `data` is the leaked `State`; calls target our own controls.
     unsafe {
         let s = &mut *(data as *mut State);
+        let ctrl = key_down(VK_CONTROL);
         match msg {
-            WM_KEYDOWN if wp.0 == 0x0D => {
-                (s.on_event)(BarEvent::Go(text_of(hwnd)));
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let vk = wp.0 as u32;
+                if let Some(e) = shortcut(vk, ctrl, key_down(VK_SHIFT), key_down(VK_MENU)) {
+                    if e == BarEvent::FocusAddress {
+                        SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    } else {
+                        (s.on_event)(e);
+                    }
+                    return LRESULT(0);
+                }
+                match vk {
+                    0x0D => {
+                        (s.on_event)(BarEvent::Go(text_of(hwnd)));
+                        return LRESULT(0);
+                    }
+                    0x1B => {
+                        (s.on_event)(BarEvent::Cancel);
+                        return LRESULT(0);
+                    }
+                    0x41 if ctrl => {
+                        SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                        return LRESULT(0);
+                    }
+                    _ => {}
+                }
+            }
+            // Swallow the characters of handled keys: no beep, no tab char.
+            WM_CHAR if matches!(wp.0, 0x0D | 0x0A | 0x1B | 0x01 | 0x09 | 0x14 | 0x17) => {
                 return LRESULT(0);
             }
-            WM_KEYDOWN if wp.0 == 0x1B => {
-                (s.on_event)(BarEvent::Cancel);
-                return LRESULT(0);
-            }
-            WM_KEYDOWN if wp.0 == 'A' as usize && GetKeyState(VK_CONTROL.0 as i32) < 0 => {
-                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                return LRESULT(0);
-            }
-            // Swallow the characters of the keys above: no beep.
-            WM_CHAR if matches!(wp.0, 0x0D | 0x0A | 0x1B | 0x01) => return LRESULT(0),
             WM_SETFOCUS => {
                 s.focused = true;
                 s.select_on_click = true;
@@ -767,5 +1005,30 @@ fn set_dwm_color(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, color: COLORREF) {
     // 10) is harmless.
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, attr, &color as *const COLORREF as *const c_void, 4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_map_to_commands() {
+        assert_eq!(shortcut(0x54, true, false, false), Some(BarEvent::NewTab));
+        assert_eq!(shortcut(0x54, true, true, false), Some(BarEvent::ReopenTab));
+        assert_eq!(
+            shortcut(0x57, true, false, false),
+            Some(BarEvent::CloseActiveTab)
+        );
+        assert_eq!(shortcut(0x09, true, true, false), Some(BarEvent::PrevTab));
+        assert_eq!(
+            shortcut(0x33, true, false, false),
+            Some(BarEvent::SelectTab(2))
+        );
+        assert_eq!(
+            shortcut(0x44, false, false, true),
+            Some(BarEvent::FocusAddress)
+        );
+        assert_eq!(shortcut(0x54, false, false, false), None);
     }
 }
