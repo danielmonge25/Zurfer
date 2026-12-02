@@ -23,6 +23,8 @@ miniz_oxide = "0.8"
 # Compiles and compresses lists/ at build time (build.rs).
 adblock = "0.13"
 miniz_oxide = "0.8"
+# MIT. Runs the Windows SDK's rc.exe to embed the icon and version info.
+embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 # Both already in the tree through wry: direct WebView2 and Win32 access.
