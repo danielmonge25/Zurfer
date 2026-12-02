@@ -48,6 +48,8 @@ pub enum BarEvent {
     Shield,
     /// The ... button: the app shows its menu (see `Toolbar::show_menu`).
     Menu,
+    /// Toggle reader mode on the current page.
+    Reader,
 }
 
 /// One entry of the ... menu.
@@ -87,6 +89,7 @@ const ICON_SHIELD: &str = "\u{EA18}";
 const ICON_CLOSE: &str = "\u{E8BB}";
 const ICON_ADD: &str = "\u{E710}";
 const ICON_MORE: &str = "\u{E712}";
+const ICON_READER: &str = "\u{E736}";
 
 /// Maps a key press to a browser command. Shared by the address pill and
 /// the page (WebView2's accelerator-key event), so shortcuts work anywhere.
@@ -96,6 +99,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BarEvent>
     const PGDN: u32 = 0x22;
     const F4: u32 = 0x73;
     const F6: u32 = 0x75;
+    const F9: u32 = 0x78;
     Some(match (vk, ctrl, shift, alt) {
         (0x4C, true, false, false) | (F6, false, false, false) | (0x44, false, false, true) => {
             BarEvent::FocusAddress // Ctrl+L, F6, Alt+D
@@ -107,6 +111,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BarEvent>
         (TAB, true, true, false) | (PGUP, true, false, false) => BarEvent::PrevTab,
         (0x31..=0x38, true, false, false) => BarEvent::SelectTab((vk - 0x31) as usize),
         (0x39, true, false, false) => BarEvent::SelectTab(usize::MAX), // Ctrl+9: last
+        (F9, false, false, false) => BarEvent::Reader,
         _ => return None,
     })
 }
@@ -179,6 +184,7 @@ enum Item {
     Reload,
     Shield,
     Menu,
+    Reader,
 }
 
 struct State {
@@ -598,6 +604,16 @@ impl State {
         }
     }
 
+    fn reader_rect(&self) -> RECT {
+        let left = self.width - self.px(146.0);
+        RECT {
+            left,
+            top: self.tabs_bottom() + self.px(5.0),
+            right: left + self.px(32.0),
+            bottom: self.height - self.px(5.0),
+        }
+    }
+
     fn menu_rect(&self) -> RECT {
         let left = self.width - self.px(42.0);
         RECT {
@@ -612,7 +628,7 @@ impl State {
         RECT {
             left: self.px(118.0),
             top: self.tabs_bottom() + self.px(6.0),
-            right: self.width - self.px(118.0),
+            right: self.width - self.px(154.0),
             bottom: self.height - self.px(6.0),
         }
     }
@@ -651,6 +667,9 @@ impl State {
         }
         if inside(self.menu_rect()) {
             return Item::Menu;
+        }
+        if inside(self.reader_rect()) {
+            return Item::Reader;
         }
         [Item::Back, Item::Forward, Item::Reload]
             .into_iter()
@@ -807,6 +826,15 @@ impl State {
             };
             text(hdc, &label, label_r, DT_LEFT);
 
+            // Reader mode button.
+            let rd = self.reader_rect();
+            if self.hover == Item::Reader {
+                round_rect(hdc, rd, self.px(8.0), p.hover, p.hover, 0);
+            }
+            SelectObject(hdc, self.icon_font.into());
+            SetTextColor(hdc, p.text);
+            text(hdc, ICON_READER, rd, DT_CENTER);
+
             // The ... menu button.
             let m = self.menu_rect();
             if self.hover == Item::Menu {
@@ -854,6 +882,7 @@ impl State {
             Item::Reload => BarEvent::Reload,
             Item::Shield => BarEvent::Shield,
             Item::Menu => BarEvent::Menu,
+            Item::Reader => BarEvent::Reader,
             _ => return,
         };
         (self.on_event)(event);

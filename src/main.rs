@@ -16,6 +16,7 @@ compile_error!("Zurfer currently supports Windows only.");
 mod config;
 mod shield;
 mod toolbar;
+mod updater;
 mod url;
 mod win;
 
@@ -166,7 +167,9 @@ fn main() {
         bar,
         proxy,
         // Loaded after the window exists, so it appears without waiting.
-        shield: Rc::new(Shield::new()),
+        shield: Rc::new(Shield::new(
+            updater::cache_path().and_then(|p| std::fs::read(p).ok()),
+        )),
         global,
         tabs: Vec::new(),
         active: 0,
@@ -179,6 +182,9 @@ fn main() {
         app.open_tab(u, i, i == 0);
     }
     app.layout();
+    if app.cfg.list_updates {
+        updater::spawn_if_due(false);
+    }
 
     event_loop.run_return(|event, _, cf| {
         match event {
@@ -506,6 +512,11 @@ impl App {
                 }
             }
             BarEvent::Menu => self.menu(),
+            BarEvent::Reader => {
+                if let Some(wv) = &self.active_tab().wv {
+                    let _ = wv.evaluate_script(include_str!("reader.js"));
+                }
+            }
         }
     }
 
@@ -521,8 +532,11 @@ impl App {
         let entries = [
             item(1, "New tab\tCtrl+T", false),
             item(2, "Reopen closed tab\tCtrl+Shift+T", false),
+            item(3, "Reader mode\tF9", false),
             MenuEntry::Separator,
             item(10, "Block ads and trackers", c.blocking),
+            item(11, "Weekly filter-list updates", c.list_updates),
+            item(12, "Update filter lists now", false),
             MenuEntry::Sub {
                 label: "Search engine".into(),
                 items: vec![
@@ -550,6 +564,18 @@ impl App {
         match id {
             1 => self.on_bar(BarEvent::NewTab),
             2 => self.on_bar(BarEvent::ReopenTab),
+            3 => self.on_bar(BarEvent::Reader),
+            11 => self.cfg.list_updates = !self.cfg.list_updates,
+            12 => {
+                updater::spawn_if_due(true);
+                win::message_box(
+                    self.window.hwnd(),
+                    "Filter lists",
+                    "Updating in the background. The new lists are used the next \
+                     time Zurfer starts.",
+                );
+                return;
+            }
             10 => {
                 self.cfg.blocking = !self.cfg.blocking;
                 self.global.borrow_mut().blocking = self.cfg.blocking;

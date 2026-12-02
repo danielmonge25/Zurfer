@@ -47,14 +47,17 @@ pub struct Cosmetics {
 }
 
 impl Shield {
-    /// Loads the compiled filters and scriptlets bundled in the binary.
-    pub fn new() -> Self {
+    /// Loads the filters: `updated` (a newer compiled list from the weekly
+    /// update) if given and valid, else the ones bundled in the binary.
+    pub fn new(updated: Option<Vec<u8>>) -> Self {
         let inflate =
             |z| miniz_oxide::inflate::decompress_to_vec(z).expect("bundled data is valid");
         let mut engine = Engine::default();
-        engine
-            .deserialize(&inflate(FILTERS))
-            .expect("bundled filters are valid");
+        if !updated.is_some_and(|d| engine.deserialize(&d).is_ok()) {
+            engine
+                .deserialize(&inflate(FILTERS))
+                .expect("bundled filters are valid");
+        }
         let resources: Vec<Resource> =
             serde_json::from_slice(&inflate(SCRIPTLETS)).expect("bundled scriptlets are valid");
         engine.use_resources(resources);
@@ -135,7 +138,7 @@ mod tests {
 
     #[test]
     fn blocks_ads_and_trackers_but_not_pages() {
-        let s = Shield::new();
+        let s = Shield::new(None);
         let page = "https://example.com/";
         assert!(s.blocks(
             "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
@@ -168,7 +171,7 @@ mod tests {
 
     #[test]
     fn generic_hiding_matches_ad_classes() {
-        let s = Shield::new();
+        let s = Shield::new(None);
         let css = s.generic_css(".ad-banner-300 .content #main", &HashSet::new());
         assert!(css.contains(".ad-banner-300"), "{css}");
         assert!(!css.contains(".content"));
@@ -176,7 +179,7 @@ mod tests {
 
     #[test]
     fn scriptlets_are_injected() {
-        let s = Shield::new();
+        let s = Shield::new(None);
         // EasyList / uBO carry site rules for YouTube's ads (json-prune etc.).
         let c = s.cosmetics("https://www.youtube.com/watch?v=x");
         assert!(c.script.contains("function"), "no scriptlets for YouTube");
@@ -206,7 +209,7 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "timing needs a release build")]
     fn checks_are_fast() {
-        let s = Shield::new();
+        let s = Shield::new(None);
         let start = std::time::Instant::now();
         for i in 0..1000 {
             s.blocks(
@@ -230,7 +233,7 @@ mod load_time {
     #[cfg_attr(debug_assertions, ignore = "timing needs a release build")]
     fn loads_quickly() {
         let start = std::time::Instant::now();
-        let _s = super::Shield::new();
+        let _s = super::Shield::new(None);
         let took = start.elapsed();
         eprintln!("Shield::new took {took:?}");
         assert!(took < std::time::Duration::from_millis(300), "{took:?}");
