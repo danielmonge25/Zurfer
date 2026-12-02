@@ -1,0 +1,19 @@
+# Phase 0: only the WebView2 proof-of-concept is a workspace member.
+# The Servo PoC (poc/servo) is its own workspace: it is large and slow to
+# build, so it is kept out of normal builds and CI.
+[workspace]
+resolver = "3"
+members = ["poc/wry"]
+exclude = ["poc/servo"]
+
+[workspace.package]
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/danielmonge25/Zurfer"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
