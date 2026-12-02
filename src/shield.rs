@@ -204,6 +204,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "timing needs a release build")]
     fn checks_are_fast() {
         let s = Shield::new();
         let start = std::time::Instant::now();
@@ -226,6 +227,7 @@ mod tests {
 #[cfg(test)]
 mod load_time {
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "timing needs a release build")]
     fn loads_quickly() {
         let start = std::time::Instant::now();
         let _s = super::Shield::new();
