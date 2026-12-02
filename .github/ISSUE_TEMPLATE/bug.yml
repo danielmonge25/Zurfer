@@ -1,0 +1,42 @@
+name: Bug report
+description: Something in Zurfer doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Please report it privately instead (see SECURITY.md).
+        Please don't paste URLs or screenshots containing personal information.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Zurfer version
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: dropdown
+    id: shield
+    attributes:
+      label: Does it still happen with the shield turned off for the site?
+      options: ["Yes", "No", "Didn't try"]
