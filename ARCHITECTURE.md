@@ -1,23 +1,29 @@
 # Architecture
 
-> Status: **planned**. Phase 0 recommends WebView2 via `wry`
-> ([evaluation](docs/phase0-engine-evaluation.md)); this layout is built in
-> Phase 1 once the engine is approved. Today the repo holds only the Phase 0
-> proofs-of-concept in `poc/`.
+One binary crate, a few files. Splitting into crates would add boilerplate
+without benefit at this size; `shield` and `url` have no platform code and
+could move out unchanged if that changes.
 
 ## Shape
 
 ```
-crates/
-  app/     window, tabs, toolbar, keyboard shortcuts (the only binary)
-  engine/  `Engine` trait + WebView2 implementation (all platform code here)
-  shield/  ad/tracker blocking (adblock-rust), URL cleaning; no platform code
-  config/  reads and writes config.toml; no platform code
+src/
+  main.rs     window, tabs, event loop, background-tab freezing, profile wipe
+  toolbar.rs  the chrome: tab row + toolbar, custom-drawn Win32/GDI
+  win.rs      WebView2 glue: events, shortcuts, request blocking, scripts
+  shield.rs   ad/tracker blocking with adblock-rust (no platform code)
+  url.rs      address input, tracking-parameter removal, HTTPS upgrade
+build.rs      compiles + deflates lists/, draws and embeds the icon
+lists/        bundled filter lists (see lists/README.md)
+scripts/      list updates, uBlock Origin scriptlet extraction, licence list
+poc/          Phase 0 proofs-of-concept (kept for reference)
 ```
 
-Dependencies point one way: `app` → `engine`, `shield`, `config`. `shield`
-and `config` are pure Rust, so they are unit-tested and fuzzed without a
-browser.
+Each tab is a WebView2 controller in one shared environment, so all tabs
+share the engine's browser and GPU processes; renderer processes follow
+Chromium's site isolation. Engine callbacks touch only a small per-tab
+`Page` record, borrowed briefly, because WebView2 can call back while the
+app is busy (for example while it creates a tab).
 
 ## Data that may touch disk
 
@@ -36,7 +42,7 @@ closed-tab stack and the downloads list are Rust structures in RAM.
 
 Every request the engine makes goes through WebView2's `WebResourceRequested`
 event (all sources: frames, workers) into `shield`, which answers *block* or
-*allow* in well under 0.5 ms. Navigations also pass through `shield`'s URL
+*allow* in well under 0.5 ms (unit-tested in release builds). Navigations also pass through `shield`'s URL
 cleaner (tracking parameters) and the HTTPS-only check before they start.
 
 ## Processes

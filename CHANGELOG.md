@@ -6,24 +6,34 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
+First release.
+
 ### Added
 
+- Tabs: compact tab row, new / close / switch / reopen-closed (session only),
+  Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9, Ctrl+Shift+T, middle
+  click to close; links that open a new window open in a new tab.
+- Background tabs are suspended after 2 minutes and unloaded after 10
+  (reloaded on click); tabs playing sound are left alone.
+- A site's cookies, storage and cache are cleared when its last tab closes.
+- Shield button: click to turn blocking off for the current site (session
+  only).
+- App icon and version information.
+- Release workflow: portable zip with SHA-256 checksums and a generated
+  third-party licence list, built by GitHub Actions on version tags.
 - Neo-minimal toolbar: back / forward / reload (stop while loading), rounded
   address pill showing a clean address, teal loading line, shield with the
-  blocked count, title bar coloured to match (Windows 11). Native GDI, ~9 KB.
+  blocked count, title bar coloured to match (Windows 11).
 - Ad and tracker blocking (adblock-rust): EasyList, EasyPrivacy, EasyList
-  Cookie and uBlock Origin lists compiled in at build time; network blocking,
-  element hiding, uBlock Origin scriptlets, ad pop-ups dropped; blocked count
-  in the window title.
-- Browser window with a native address bar (search with DuckDuckGo),
-  Ctrl+L / Alt+D / F6 to focus it.
+  Cookie and uBlock Origin lists compiled in at build time; network
+  blocking, element hiding, uBlock Origin scriptlets, ad pop-ups dropped.
+- Address bar with DuckDuckGo search.
 - Private by default: InPrivate engine mode, temporary profile wiped on exit
   and after crashes, no password saving or autofill, strict tracking
   prevention.
 - HTTPS-only with a "continue over HTTP" page; tracking parameters removed
   from addresses.
-- Phase 0: engine evaluation of WebView2 (wry) and Servo, with
-  proofs-of-concept, a shared privacy self-test and a benchmark script.
-  See `docs/phase0-engine-evaluation.md`.
-- Repository setup: MPL-2.0 licence, CI (build, lint, test, size report),
-  `cargo deny` licence and advisory checks, community files.
+- Phase 0: engine evaluation of WebView2 (wry) and Servo
+  (`docs/phase0-engine-evaluation.md`).
