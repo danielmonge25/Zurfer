@@ -23,7 +23,14 @@ services. These are deliberate non-goals.
 ## Using Zurfer
 
 `zurfer.exe [address]` opens one window. Type an address or a search
-(DuckDuckGo) in the bar and press Enter.
+(DuckDuckGo) in the address pill and press Enter.
+
+The look is neo-minimal and dark (it follows the Windows light/dark setting):
+one graphite surface from title bar to toolbar, back / forward / reload as
+thin icons from Windows' own icon font, a rounded address pill, a teal
+loading line, and a shield showing how many requests were blocked on the
+page. It is all native Win32 drawing: the whole toolbar adds about 9 KB and
+uses no CPU when idle.
 
 | Key | Action |
 |---|---|
@@ -39,8 +46,8 @@ Already in place:
 - **Ad and tracker blocking** with [adblock-rust](https://github.com/brave/adblock-rust)
   and EasyList, EasyPrivacy, EasyList Cookie and uBlock Origin's lists:
   network blocking, element hiding, and uBlock Origin's scriptlets against
-  anti-adblock tricks. Pop-up windows to ad networks are dropped. The window
-  title shows how many requests were blocked. Lists are compiled into the
+  anti-adblock tricks. Pop-up windows to ad networks are dropped. The shield
+  in the toolbar shows how many requests were blocked. Lists are compiled into the
   binary at build time ([lists/](lists/README.md)); scores 97/100 on
   adblock-tester.com.
 - **Private:** InPrivate engine mode (cookies and site data in memory only),
