@@ -13,6 +13,7 @@
 #[cfg(not(windows))]
 compile_error!("Zurfer currently supports Windows only.");
 
+mod config;
 mod shield;
 mod toolbar;
 mod url;
@@ -31,16 +32,14 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::Icon;
 use tao::window::{Theme, Window, WindowBuilder};
-use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
+use config::Config;
 use shield::Shield;
-use toolbar::{BarEvent, TabInfo, Toolbar};
+use toolbar::{BarEvent, MenuEntry, TabInfo, Toolbar};
 use win::{EngineEvent, Nav};
 
 const PROFILE_PREFIX: &str = "zurfer-profile-";
-/// Hidden tabs are suspended after this long, then fully unloaded.
-const FREEZE_AFTER: Duration = Duration::from_secs(2 * 60);
-const UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
 /// How many closed tabs Ctrl+Shift+T can bring back (this session only).
 const CLOSED_TABS: usize = 25;
 
@@ -84,6 +83,8 @@ struct Page {
 /// Session-wide choices, also read by callbacks. Gone when Zurfer exits.
 #[derive(Default)]
 struct Global {
+    /// Ad and tracker blocking on (from the settings).
+    blocking: bool,
     /// Hosts the user chose to open over plain HTTP.
     http_allowed: HashSet<String>,
     /// Hosts with blocking turned off.
@@ -110,6 +111,7 @@ struct Tab {
 }
 
 struct App {
+    cfg: Config,
     window: Window,
     ctx: WebContext,
     bar: Toolbar,
@@ -127,9 +129,11 @@ struct App {
 fn main() {
     wipe_stale_profiles();
     let profile = std::env::temp_dir().join(format!("{PROFILE_PREFIX}{}", std::process::id()));
+    let cfg = Config::load();
+    let search = cfg.search.template().to_string();
     let mut start: Vec<String> = std::env::args()
         .skip(1)
-        .map(|a| url::from_input(&a))
+        .map(|a| url::from_input(&a, &search))
         .collect();
     if start.is_empty() {
         start.push("about:blank".into());
@@ -146,19 +150,24 @@ fn main() {
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
         .build(&event_loop)
         .expect("create window");
-    let dark = window.theme() == Theme::Dark;
+    let dark = is_dark(&cfg, &window);
     let p = proxy.clone();
     let bar = Toolbar::new(window.hwnd(), dark, move |e| {
         let _ = p.send_event(UserEvent::Bar(e));
     });
+    let global = Rc::new(RefCell::new(Global {
+        blocking: cfg.blocking,
+        ..Global::default()
+    }));
     let mut app = App {
+        cfg,
         window,
         ctx: WebContext::new(Some(profile.clone())),
         bar,
         proxy,
         // Loaded after the window exists, so it appears without waiting.
         shield: Rc::new(Shield::new()),
-        global: Rc::default(),
+        global,
         tabs: Vec::new(),
         active: 0,
         closed: Vec::new(),
@@ -242,14 +251,32 @@ impl App {
         };
         let (s1, s2, s3, s4) = (send.clone(), send.clone(), send.clone(), send.clone());
         let (page1, page2, page3) = (page.clone(), page.clone(), page.clone());
-        let global = self.global.clone();
+        let (global, global2, global3) = (
+            self.global.clone(),
+            self.global.clone(),
+            self.global.clone(),
+        );
         let shield = self.shield.clone();
         let web = url.starts_with("http");
         let bounds = self.page_bounds();
+        // wry's defaults (no mini menu, no SmartScreen lookups) + our cap.
+        let args = format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --renderer-process-limit={}",
+            self.cfg.max_renderers
+        );
         let wv = WebViewBuilder::new_with_web_context(&mut self.ctx)
             .with_url(url)
             .with_visible(visible)
             .with_bounds(bounds)
+            .with_additional_browser_args(args)
+            // Set before the first page loads, so `prefers-color-scheme` is
+            // right from the start (changed live by `configure_profile`).
+            .with_theme(match theme_scheme(self.cfg.theme) {
+                None => wry::Theme::Auto,
+                Some(false) => wry::Theme::Light,
+                Some(true) => wry::Theme::Dark,
+            })
             .with_incognito(true)
             .with_initialization_script(shield::PAGE_SCRIPT)
             .with_background_color(if web {
@@ -287,7 +314,9 @@ impl App {
                 let Ok(mut pg) = page2.try_borrow_mut() else {
                     return NewWindowResponse::Deny;
                 };
-                let ad = !pg.shield_off
+                let blocking = global2.try_borrow().is_ok_and(|g| g.blocking);
+                let ad = blocking
+                    && !pg.shield_off
                     && ["subdocument", "document"]
                         .iter()
                         .any(|kind| shield.blocks(&u, &pg.url, kind, "GET"));
@@ -325,12 +354,13 @@ impl App {
                 EngineEvent::Key(cmd) => UserEvent::Bar(cmd),
             });
         });
+        win::configure_profile(&wv, theme_scheme(self.cfg.theme), &self.cfg.download_folder);
         let shield = self.shield.clone();
         win::install_blocker(&wv, move |url, kind, method| {
             let Ok(mut pg) = page3.try_borrow_mut() else {
                 return false;
             };
-            if pg.shield_off {
+            if pg.shield_off || !global3.try_borrow().is_ok_and(|g| g.blocking) {
                 return false;
             }
             let kind = if kind == "subdocument" && url == pg.url {
@@ -429,7 +459,7 @@ impl App {
                 let tab = &mut self.tabs[self.active];
                 tab.pending_http = None;
                 if let Some(wv) = &tab.wv {
-                    let _ = wv.load_url(&url::from_input(&text));
+                    let _ = wv.load_url(&url::from_input(&text, self.cfg.search.template()));
                     let _ = wv.focus();
                 }
             }
@@ -475,6 +505,105 @@ impl App {
                     let _ = wv.reload();
                 }
             }
+            BarEvent::Menu => self.menu(),
+        }
+    }
+
+    /// The ... menu: a native popup, built from the current settings.
+    fn menu(&mut self) {
+        use config::{Search, Theme as T};
+        let item = |id: u32, label: &str, checked: bool| MenuEntry::Item {
+            id,
+            label: label.to_string(),
+            checked,
+        };
+        let c = &self.cfg;
+        let entries = [
+            item(1, "New tab\tCtrl+T", false),
+            item(2, "Reopen closed tab\tCtrl+Shift+T", false),
+            MenuEntry::Separator,
+            item(10, "Block ads and trackers", c.blocking),
+            MenuEntry::Sub {
+                label: "Search engine".into(),
+                items: vec![
+                    item(20, "DuckDuckGo", c.search == Search::DuckDuckGo),
+                    item(21, "Brave Search", c.search == Search::Brave),
+                    item(22, "Startpage", c.search == Search::Startpage),
+                ],
+            },
+            MenuEntry::Sub {
+                label: "Theme".into(),
+                items: vec![
+                    item(30, "System", c.theme == T::System),
+                    item(31, "Light", c.theme == T::Light),
+                    item(32, "Dark", c.theme == T::Dark),
+                ],
+            },
+            MenuEntry::Separator,
+            item(40, "Encrypted DNS (Windows settings)", false),
+            item(41, "Open settings file", false),
+            item(42, "About Zurfer", false),
+        ];
+        let Some(id) = self.bar.show_menu(&entries) else {
+            return;
+        };
+        match id {
+            1 => self.on_bar(BarEvent::NewTab),
+            2 => self.on_bar(BarEvent::ReopenTab),
+            10 => {
+                self.cfg.blocking = !self.cfg.blocking;
+                self.global.borrow_mut().blocking = self.cfg.blocking;
+                self.on_bar(BarEvent::Reload);
+            }
+            20..=22 => {
+                self.cfg.search = [Search::DuckDuckGo, Search::Brave, Search::Startpage]
+                    [(id - 20) as usize]
+                    .clone();
+            }
+            30..=32 => {
+                self.cfg.theme = [T::System, T::Light, T::Dark][(id - 30) as usize];
+                self.apply_theme();
+            }
+            40 => win::open_external("ms-settings:network"),
+            41 => {
+                if let Some(path) = Config::path() {
+                    if !path.exists() {
+                        let _ = self.cfg.save();
+                    }
+                    win::open_external(&path.to_string_lossy());
+                }
+                return;
+            }
+            42 => {
+                win::message_box(
+                    self.window.hwnd(),
+                    "About Zurfer",
+                    &format!(
+                        "Zurfer {}\n\nA minimalist, private web browser.\n\
+                         Nothing you browse is kept after it closes.\n\n\
+                         MPL-2.0 - github.com/danielmonge25/Zurfer",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                );
+                return;
+            }
+            _ => return,
+        }
+        let _ = self.cfg.save();
+    }
+
+    /// Re-colours the chrome, internal pages and the colour scheme pages see.
+    fn apply_theme(&mut self) {
+        self.dark = is_dark(&self.cfg, &self.window);
+        self.bar.set_dark(self.dark);
+        for wv in self.tabs.iter().filter_map(|t| t.wv.as_ref()) {
+            win::configure_profile(wv, theme_scheme(self.cfg.theme), &self.cfg.download_folder);
+        }
+        let tab = self.active_tab();
+        if let Some(wv) = &tab.wv
+            && !tab.url.starts_with("http")
+        {
+            let _ = wv.set_background_color(toolbar::page_background(self.dark));
         }
     }
 
@@ -497,7 +626,7 @@ impl App {
                 let _ = wv.load_url(&u);
             }
             TabEvent::Navigating(u) => {
-                let off = tab.page.borrow().shield_off;
+                let off = tab.page.borrow().shield_off || !self.global.borrow().blocking;
                 let c = shield.cosmetics(&u);
                 (tab.exceptions, tab.generichide) = (c.exceptions, c.generichide || off);
                 win::set_page_script(wv, if off { "" } else { &c.script }, &tab.script_id);
@@ -510,6 +639,7 @@ impl App {
                     toolbar::page_background(dark)
                 });
                 tab.loading = true;
+                self.bar.add_visit(&u);
                 tab.url = u;
             }
             TabEvent::Url(u) => {
@@ -525,7 +655,7 @@ impl App {
             TabEvent::History(b, f) => (tab.can_back, tab.can_forward) = (b, f),
             TabEvent::Blocked => {}
             TabEvent::Generic(names) => {
-                if !tab.generichide {
+                if !tab.generichide && self.global.borrow().blocking {
                     let css = shield.generic_css(&names, &tab.exceptions);
                     if !css.is_empty() {
                         let js = format!(
@@ -597,8 +727,15 @@ impl App {
         self.bar.set_tabs(tabs, self.active);
     }
 
+    /// Background-tab timers from the settings (0 minutes = never).
+    fn timers(&self) -> (Option<Duration>, Option<Duration>) {
+        let m = |v: u32| (v > 0).then(|| Duration::from_secs(v as u64 * 60));
+        (m(self.cfg.freeze_minutes), m(self.cfg.unload_minutes))
+    }
+
     /// Suspends, then unloads, tabs that stay hidden.
     fn maintain(&mut self) {
+        let (freeze, unload) = self.timers();
         let now = Instant::now();
         let active = self.active;
         for (i, t) in self.tabs.iter_mut().enumerate() {
@@ -607,14 +744,14 @@ impl App {
                 continue;
             }
             let idle = now - t.last_active;
-            if idle >= UNLOAD_AFTER {
+            if unload.is_some_and(|u| idle >= u) {
                 if win::playing_audio(wv) {
-                    t.last_active = now - FREEZE_AFTER; // check again later
+                    t.last_active = now; // check again later
                 } else {
                     t.wv = None;
                     t.frozen = false;
                 }
-            } else if idle >= FREEZE_AFTER && !t.frozen {
+            } else if freeze.is_some_and(|f| idle >= f) && !t.frozen {
                 win::try_suspend(wv);
                 t.frozen = true;
             }
@@ -623,11 +760,19 @@ impl App {
 
     /// When `maintain` next has work to do; `None` means sleep until an event.
     fn next_deadline(&self) -> Option<Instant> {
+        let (freeze, unload) = self.timers();
         self.tabs
             .iter()
             .enumerate()
             .filter(|(i, t)| *i != self.active && t.wv.is_some())
-            .map(|(_, t)| t.last_active + if t.frozen { UNLOAD_AFTER } else { FREEZE_AFTER })
+            .filter_map(|(_, t)| {
+                let next = if t.frozen || freeze.is_none() {
+                    unload
+                } else {
+                    freeze
+                };
+                next.map(|d| t.last_active + d)
+            })
             .min()
     }
 
@@ -650,6 +795,23 @@ impl App {
         for wv in self.tabs.iter().filter_map(|t| t.wv.as_ref()) {
             let _ = wv.set_bounds(bounds);
         }
+    }
+}
+
+fn is_dark(cfg: &Config, window: &Window) -> bool {
+    match cfg.theme {
+        config::Theme::System => window.theme() == Theme::Dark,
+        config::Theme::Light => false,
+        config::Theme::Dark => true,
+    }
+}
+
+/// The colour scheme websites see (`prefers-color-scheme`).
+fn theme_scheme(theme: config::Theme) -> Option<bool> {
+    match theme {
+        config::Theme::System => None,
+        config::Theme::Light => Some(false),
+        config::Theme::Dark => Some(true),
     }
 }
 
