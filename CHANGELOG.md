@@ -8,6 +8,9 @@ All notable changes to Zurfer are listed here. The format follows
 
 ### Added
 
+- Neo-minimal toolbar: back / forward / reload (stop while loading), rounded
+  address pill showing a clean address, teal loading line, shield with the
+  blocked count, title bar coloured to match (Windows 11). Native GDI, ~9 KB.
 - Ad and tracker blocking (adblock-rust): EasyList, EasyPrivacy, EasyList
   Cookie and uBlock Origin lists compiled in at build time; network blocking,
   element hiding, uBlock Origin scriptlets, ad pop-ups dropped; blocked count
