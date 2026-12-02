@@ -6,6 +6,26 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+### Added
+
+- Weekly filter-list updates in the background (Windows' WinHTTP, no HTTP
+  library), compiled and cached in `%APPDATA%\Zurfer\lists`, used from the
+  next start; falls back to the built-in lists on any problem. Menu: toggle
+  and "Update filter lists now".
+- Reader mode (book button or F9): the article as plain text in a reading
+  column; built with DOM calls only, so it works under strict page CSPs.
+- Benchmark script (`scripts/bench.ps1`) and results in the README:
+  71 ms to a usable window, 11 MB idle for Zurfer's process, no idle
+  network connections.
+- Per-user installer (Inno Setup) next to the portable zip, built by the
+  release workflow; manual dry-run builds of the release workflow.
+
+### Fixed
+
+- `SHA256SUMS.txt` uses LF line endings, so `sha256sum -c` works everywhere.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

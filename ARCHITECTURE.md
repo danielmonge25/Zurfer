@@ -14,9 +14,12 @@ src/
   shield.rs   ad/tracker blocking with adblock-rust (no platform code)
   url.rs      address input, tracking-parameter removal, HTTPS upgrade
   config.rs   config.toml reader/writer (no platform code)
+  updater.rs  weekly filter-list download (WinHTTP) and compile, in a thread
+  reader.js   reader mode, injected into the page on demand
 build.rs      compiles + deflates lists/, draws and embeds the icon
 lists/        bundled filter lists (see lists/README.md)
-scripts/      list updates, uBlock Origin scriptlet extraction, licence list
+scripts/      list updates, scriptlet extraction, licence list, benchmark
+installer/    Inno Setup script for the per-user installer
 poc/          Phase 0 proofs-of-concept (kept for reference)
 ```
 
@@ -30,9 +33,10 @@ app is busy (for example while it creates a tab).
 
 Only three things, by design:
 
-1. `config.toml` (settings, human-readable)
+1. `config.toml` (settings, human-readable), only when the user changes one
 2. Downloads, in the folder the user picks
-3. Filter lists (bundled at build time, refreshed weekly if enabled)
+3. Filter lists: bundled in the binary; the weekly update writes one
+   compiled file, `%APPDATA%\Zurfer\listsilters.dat`
 
 Everything else lives in memory. The engine runs in **InPrivate** mode with a
 temporary profile folder under `%TEMP%`; it is deleted on exit and any
