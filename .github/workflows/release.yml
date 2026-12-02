@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Deterministic PE headers (no build timestamps) for reproducible builds.
+  RUSTFLAGS: "-C link-arg=/Brepro"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --release -p zurfer
+      - name: Build
+        run: cargo build --release -p zurfer
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          $dir = "dist/zurfer-$v"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/zurfer.exe, LICENSE, README.md, CHANGELOG.md $dir
+          Copy-Item lists/README.md "$dir/FILTER_LISTS.md"
+          python -I scripts/third_party_licenses.py | Set-Content -Encoding utf8 "$dir/THIRD_PARTY_LICENSES.md"
+          Compress-Archive -Path "$dir/*" -DestinationPath "dist/zurfer-$v-windows-x64.zip"
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+      - name: Release notes from CHANGELOG
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($v))\]").LineNumber
+          if (-not $start) { throw "CHANGELOG.md has no section for $v" }
+          $rest = $lines[$start..($lines.Count - 1)]
+          $end = ($rest | Select-String -Pattern "^## \[" | Select-Object -First 1).LineNumber
+          $body = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          $body + "", "SHA-256 checksums: see SHA256SUMS.txt." | Set-Content -Encoding utf8 notes.md
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ github.ref_name }}"
+          gh release create $v (Get-ChildItem dist -File).FullName --title "Zurfer $v" --notes-file notes.md
