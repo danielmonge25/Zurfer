@@ -13,6 +13,7 @@
 #[cfg(not(windows))]
 compile_error!("Zurfer currently supports Windows only.");
 
+mod shield;
 mod url;
 mod win;
 
@@ -30,6 +31,7 @@ use tao::platform::windows::WindowExtWindows;
 use tao::window::{Theme, Window, WindowBuilder};
 use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
+use shield::Shield;
 use win::{Bar, BarEvent, EngineEvent};
 
 /// Address bar height in logical pixels.
@@ -44,6 +46,12 @@ enum UserEvent {
     Title(String),
     Failed(String),
     AllowHttp,
+    /// A top-level navigation to this URL is starting.
+    Navigating(String),
+    /// A request was blocked.
+    Blocked,
+    /// Class/id names reported by the page, for generic hiding rules.
+    Generic(String),
 }
 
 /// Session-only state, gone when Zurfer exits.
@@ -55,6 +63,13 @@ struct Session {
     upgraded: HashSet<String>,
     /// The HTTP URL offered on the "not secure" page.
     pending_http: Option<String>,
+    /// The page being shown: the "source" of every request it makes.
+    page_url: String,
+    page_title: String,
+    blocked: usize,
+    /// Generic-hiding exceptions and opt-out for the current page.
+    exceptions: HashSet<String>,
+    generichide: bool,
 }
 
 fn main() {
@@ -73,6 +88,9 @@ fn main() {
         .build(&event_loop)
         .expect("create window");
     let dark = window.theme() == Theme::Dark;
+    // Loaded after the window exists, so it appears without waiting.
+    let shield = Rc::new(Shield::new());
+    let script_id = Rc::new(RefCell::new(String::new()));
 
     let p = proxy.clone();
     let mut bar = Bar::new(window.hwnd(), dark, move |e| {
@@ -84,7 +102,7 @@ fn main() {
 
     let session = Rc::new(RefCell::new(Session::default()));
     let mut ctx = WebContext::new(Some(profile.clone()));
-    let webview = build_webview(&window, &mut ctx, &start, dark, &proxy, &session);
+    let webview = build_webview(&window, &mut ctx, &start, dark, &proxy, &session, &shield);
     let p = proxy.clone();
     win::install_hooks(&webview, move |e| {
         let _ = p.send_event(match e {
@@ -92,6 +110,23 @@ fn main() {
             EngineEvent::FocusBar => UserEvent::FocusBar,
             EngineEvent::Failed(u) => UserEvent::Failed(u),
         });
+    });
+    let (s, sh, p) = (session.clone(), shield.clone(), proxy.clone());
+    win::install_blocker(&webview, move |url, kind, method| {
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return false;
+        };
+        let kind = if kind == "subdocument" && url == s.page_url {
+            "document"
+        } else {
+            kind
+        };
+        let block = sh.blocks(url, &s.page_url, kind, method);
+        if block {
+            s.blocked += 1;
+            let _ = p.send_event(UserEvent::Blocked);
+        }
+        block
     });
     layout(&window, &mut bar, &webview);
     if start == "about:blank" {
@@ -113,7 +148,7 @@ fn main() {
                 }
                 _ => {}
             },
-            Event::UserEvent(e) => handle(e, wv, &window, &bar, &session),
+            Event::UserEvent(e) => handle(e, wv, &window, &bar, &session, &shield, &script_id),
             _ => {}
         }
     });
@@ -129,12 +164,14 @@ fn build_webview(
     dark: bool,
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     session: &Rc<RefCell<Session>>,
+    shield: &Rc<Shield>,
 ) -> WebView {
     let (p1, p2, p3, p4) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
-    let s = session.clone();
+    let (s, s2, sh) = (session.clone(), session.clone(), shield.clone());
     WebViewBuilder::new_with_web_context(ctx)
         .with_url(start)
         .with_incognito(true)
+        .with_initialization_script(shield::PAGE_SCRIPT)
         .with_background_color(if dark {
             (32, 33, 36, 255)
         } else {
@@ -154,27 +191,56 @@ fn build_webview(
                 let _ = p1.send_event(UserEvent::Go(https));
                 return false;
             }
+            s.page_url = u.clone();
+            s.blocked = 0;
+            let _ = p1.send_event(UserEvent::Navigating(u));
             true
         })
-        // No tabs yet: links that want a new window open here.
+        // No tabs yet: links that want a new window open here, unless the
+        // address is an ad network (pop-ups / pop-unders), which is dropped.
         .with_new_window_req_handler(move |u, _| {
-            let _ = p2.send_event(UserEvent::Go(u));
+            let Ok(mut s) = s2.try_borrow_mut() else {
+                return NewWindowResponse::Deny;
+            };
+            let ad = ["subdocument", "document"]
+                .iter()
+                .any(|kind| sh.blocks(&u, &s.page_url, kind, "GET"));
+            if ad {
+                s.blocked += 1;
+                let _ = p2.send_event(UserEvent::Blocked);
+            } else {
+                let _ = p2.send_event(UserEvent::Go(u));
+            }
             NewWindowResponse::Deny
         })
         .with_document_title_changed_handler(move |t| {
             let _ = p3.send_event(UserEvent::Title(t));
         })
-        // Only message: the "continue over HTTP" button on our own page.
+        // Two messages only: the "continue over HTTP" button on our own
+        // page, and class/id names for generic hiding ("g .a #b ...").
         .with_ipc_handler(move |req| {
-            if req.body() == "allow-http" {
+            let body = req.body();
+            if body == "allow-http" {
                 let _ = p4.send_event(UserEvent::AllowHttp);
+            } else if let Some(names) = body.strip_prefix("g ")
+                && names.len() < 256 * 1024
+            {
+                let _ = p4.send_event(UserEvent::Generic(names.to_string()));
             }
         })
         .build_as_child(window)
         .expect("create webview")
 }
 
-fn handle(e: UserEvent, wv: &WebView, window: &Window, bar: &Bar, session: &Rc<RefCell<Session>>) {
+fn handle(
+    e: UserEvent,
+    wv: &WebView,
+    window: &Window,
+    bar: &Bar,
+    session: &Rc<RefCell<Session>>,
+    shield: &Shield,
+    script_id: &Rc<RefCell<String>>,
+) {
     match e {
         UserEvent::Go(text) if !text.trim().is_empty() => {
             session.borrow_mut().pending_http = None;
@@ -193,11 +259,30 @@ fn handle(e: UserEvent, wv: &WebView, window: &Window, bar: &Bar, session: &Rc<R
             }
         }
         UserEvent::Title(t) => {
-            window.set_title(&if t.is_empty() {
-                "Zurfer".into()
-            } else {
-                format!("{t} - Zurfer")
-            });
+            session.borrow_mut().page_title = t;
+            set_title(window, &session.borrow());
+        }
+        UserEvent::Blocked => set_title(window, &session.borrow()),
+        UserEvent::Navigating(u) => {
+            let c = shield.cosmetics(&u);
+            let mut s = session.borrow_mut();
+            (s.exceptions, s.generichide) = (c.exceptions, c.generichide);
+            drop(s);
+            win::set_page_script(wv, &c.script, script_id);
+            set_title(window, &session.borrow());
+        }
+        UserEvent::Generic(names) => {
+            let s = session.borrow();
+            if !s.generichide {
+                let css = shield.generic_css(&names, &s.exceptions);
+                if !css.is_empty() {
+                    let js = format!(
+                        "window.__zurferHide&&__zurferHide({})",
+                        shield::js_string(&css)
+                    );
+                    let _ = wv.evaluate_script(&js);
+                }
+            }
         }
         UserEvent::Failed(u) => {
             let mut s = session.borrow_mut();
@@ -223,6 +308,19 @@ fn handle(e: UserEvent, wv: &WebView, window: &Window, bar: &Bar, session: &Rc<R
             }
         }
     }
+}
+
+/// "Page title - Zurfer (12 blocked)".
+fn set_title(window: &Window, s: &Session) {
+    let mut title = if s.page_title.is_empty() {
+        "Zurfer".to_string()
+    } else {
+        format!("{} - Zurfer", s.page_title)
+    };
+    if s.blocked > 0 {
+        title.push_str(&format!(" ({} blocked)", s.blocked));
+    }
+    window.set_title(&title);
 }
 
 /// Address bar on top, page below, in physical pixels.

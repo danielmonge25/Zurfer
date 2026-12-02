@@ -11,6 +11,18 @@ publish = false
 # Apache-2.0 OR MIT. Default features are Linux-only (webkit2gtk, x11).
 wry = { version = "0.58", default-features = false }
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+# MPL-2.0. Brave's ad/tracker blocking engine (EasyList / uBO syntax).
+adblock = "0.13"
+# MIT OR Apache-2.0. Already required by adblock; parses the scriptlets.
+serde_json = "1"
+# MIT OR Zlib OR Apache-2.0. Inflates the bundled filters (~4x smaller, and
+# no plain-text malware domains in the exe for antivirus heuristics to match).
+miniz_oxide = "0.8"
+
+[build-dependencies]
+# Compiles and compresses lists/ at build time (build.rs).
+adblock = "0.13"
+miniz_oxide = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 # Both already in the tree through wry: direct WebView2 and Win32 access.

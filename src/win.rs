@@ -7,9 +7,13 @@
 //! The address bar is a plain Win32 EDIT control: it costs no extra process
 //! or memory, unlike an HTML toolbar in a second webview.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, NavigationCompletedEventHandler, SourceChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    NavigationCompletedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -329,4 +333,95 @@ pub fn install_hooks(webview: &WebView, emit: impl Fn(EngineEvent) + Clone + 'st
         })()
     };
     result.expect("install WebView2 hooks");
+}
+
+/// adblock request type for a WebView2 resource context. Frames arrive as
+/// "subdocument"; the app turns the main page into "document".
+fn request_kind(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    match ctx {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "subdocument",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+        _ => "other",
+    }
+}
+
+/// Asks `decide(url, kind, method)` about every request any frame or worker
+/// makes; when it returns true the request is answered with an empty 403
+/// and never leaves the machine.
+pub fn install_blocker(
+    webview: &WebView,
+    decide: impl Fn(&str, &'static str, &str) -> bool + 'static,
+) {
+    let core = webview.webview();
+    let env = webview.environment();
+    // SAFETY: COM calls on interfaces owned by `webview`, on the UI thread.
+    let result: windows::core::Result<()> = unsafe {
+        (|| {
+            core.cast::<ICoreWebView2_22>()?
+                .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    w!("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )?;
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let request = args.Request()?;
+                let (mut uri, mut method) = (PWSTR::null(), PWSTR::null());
+                request.Uri(&mut uri)?;
+                request.Method(&mut method)?;
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                args.ResourceContext(&mut ctx)?;
+                let (uri, method) = (
+                    webview2_com::take_pwstr(uri),
+                    webview2_com::take_pwstr(method),
+                );
+                if decide(&uri, request_kind(ctx), &method) {
+                    let resp = env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
+                    args.SetResponse(&resp)?;
+                }
+                Ok(())
+            }));
+            let mut token = Default::default();
+            core.add_WebResourceRequested(&handler, &mut token)
+        })()
+    };
+    result.expect("install request blocker");
+}
+
+/// Replaces the document-start script of the page being opened (its
+/// site-specific hiding rules and scriptlets). `id` remembers the current
+/// script so the next navigation can remove it.
+pub fn set_page_script(webview: &WebView, script: &str, id: &Rc<RefCell<String>>) {
+    let core = webview.webview();
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let old = id.borrow().clone();
+    let slot = id.clone();
+    // SAFETY: COM calls on our own webview; the wide buffers outlive them.
+    unsafe {
+        if !old.is_empty() {
+            let old = wide(&old);
+            let _ =
+                core.RemoveScriptToExecuteOnDocumentCreated(windows::core::PCWSTR(old.as_ptr()));
+        }
+        let script = wide(script);
+        let _ = core.AddScriptToExecuteOnDocumentCreated(
+            windows::core::PCWSTR(script.as_ptr()),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |result, new_id| {
+                    if result.is_ok() {
+                        *slot.borrow_mut() = new_id;
+                    }
+                    Ok(())
+                },
+            )),
+        );
+    }
 }
