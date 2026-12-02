@@ -4,9 +4,9 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: Phase 0 (engine evaluation).** No usable browser yet. The
-> recommended engine is WebView2 via `wry`; see
-> [docs/phase0-engine-evaluation.md](docs/phase0-engine-evaluation.md).
+> **Status: early Phase 1.** A working single-window browser with an address
+> bar. Built on WebView2 via `wry`
+> ([why](docs/phase0-engine-evaluation.md)). Not released yet.
 
 ## What Zurfer is
 
@@ -19,6 +19,26 @@ When Zurfer closes, everything is gone: no history, no cookies, no cache, no tra
 No accounts, sync, password manager, bookmarks, extensions, saved history,
 session restore, auto-update, telemetry, built-in AI, wallets, VPN or bundled
 services. These are deliberate non-goals.
+
+## Using Zurfer
+
+`zurfer.exe [address]` opens one window. Type an address or a search
+(DuckDuckGo) in the bar and press Enter.
+
+| Key | Action |
+|---|---|
+| Ctrl+L, Alt+D, F6 | Go to the address bar |
+| Enter / Esc (in the bar) | Go / cancel |
+| Alt+Left, Alt+Right | Back, forward |
+| F5, Ctrl+R | Reload |
+| Ctrl+F | Find in page |
+| Ctrl + / Ctrl − / Ctrl 0 | Zoom |
+
+Already in place: InPrivate engine mode (cookies and site data in memory
+only), temporary profile deleted on exit (and after a crash, on next start),
+HTTPS-only with a one-click "continue over HTTP", tracking parameters
+(`utm_*`, `fbclid`, `gclid`, ...) removed from every address, Edge tracking
+prevention at "strict", no password saving or autofill.
 
 ## Privacy guarantees
 
