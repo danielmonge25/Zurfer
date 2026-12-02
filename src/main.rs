@@ -14,6 +14,7 @@
 compile_error!("Zurfer currently supports Windows only.");
 
 mod shield;
+mod toolbar;
 mod url;
 mod win;
 
@@ -32,15 +33,20 @@ use tao::window::{Theme, Window, WindowBuilder};
 use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
 use shield::Shield;
-use win::{Bar, BarEvent, EngineEvent};
+use toolbar::{BarEvent, Toolbar};
+use win::{EngineEvent, Nav};
 
-/// Address bar height in logical pixels.
-const BAR_HEIGHT: f64 = 40.0;
 const PROFILE_PREFIX: &str = "zurfer-profile-";
 
 enum UserEvent {
     Go(String),
     Cancel,
+    Back,
+    Forward,
+    Reload,
+    Stop,
+    Loaded,
+    History(bool, bool),
     FocusBar,
     Url(String),
     Title(String),
@@ -93,10 +99,14 @@ fn main() {
     let script_id = Rc::new(RefCell::new(String::new()));
 
     let p = proxy.clone();
-    let mut bar = Bar::new(window.hwnd(), dark, move |e| {
+    let bar = Toolbar::new(window.hwnd(), dark, move |e| {
         let _ = p.send_event(match e {
             BarEvent::Go(text) => UserEvent::Go(text),
             BarEvent::Cancel => UserEvent::Cancel,
+            BarEvent::Back => UserEvent::Back,
+            BarEvent::Forward => UserEvent::Forward,
+            BarEvent::Reload => UserEvent::Reload,
+            BarEvent::Stop => UserEvent::Stop,
         });
     });
 
@@ -109,6 +119,8 @@ fn main() {
             EngineEvent::Url(u) => UserEvent::Url(u),
             EngineEvent::FocusBar => UserEvent::FocusBar,
             EngineEvent::Failed(u) => UserEvent::Failed(u),
+            EngineEvent::Loaded => UserEvent::Loaded,
+            EngineEvent::History(b, f) => UserEvent::History(b, f),
         });
     });
     let (s, sh, p) = (session.clone(), shield.clone(), proxy.clone());
@@ -128,9 +140,9 @@ fn main() {
         }
         block
     });
-    layout(&window, &mut bar, &webview);
+    layout(&window, &bar, &webview);
     if start == "about:blank" {
-        bar.focus_all();
+        bar.focus_address();
     }
 
     let mut webview = Some(webview);
@@ -140,7 +152,7 @@ fn main() {
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                    layout(&window, &mut bar, wv)
+                    layout(&window, &bar, wv)
                 }
                 WindowEvent::CloseRequested => {
                     webview = None;
@@ -148,7 +160,18 @@ fn main() {
                 }
                 _ => {}
             },
-            Event::UserEvent(e) => handle(e, wv, &window, &bar, &session, &shield, &script_id),
+            Event::UserEvent(e) => handle(
+                e,
+                &Ctx {
+                    wv,
+                    window: &window,
+                    bar: &bar,
+                    session: &session,
+                    shield: &shield,
+                    script_id: &script_id,
+                    dark,
+                },
+            ),
             _ => {}
         }
     });
@@ -172,11 +195,7 @@ fn build_webview(
         .with_url(start)
         .with_incognito(true)
         .with_initialization_script(shield::PAGE_SCRIPT)
-        .with_background_color(if dark {
-            (32, 33, 36, 255)
-        } else {
-            (255, 255, 255, 255)
-        })
+        .with_background_color(toolbar::page_background(dark))
         // Every top-level navigation: drop tracking parameters, force HTTPS.
         .with_navigation_handler(move |u| {
             if let Some(clean) = url::clean(&u) {
@@ -232,15 +251,27 @@ fn build_webview(
         .expect("create webview")
 }
 
-fn handle(
-    e: UserEvent,
-    wv: &WebView,
-    window: &Window,
-    bar: &Bar,
-    session: &Rc<RefCell<Session>>,
-    shield: &Shield,
-    script_id: &Rc<RefCell<String>>,
-) {
+/// Everything the event handler needs, borrowed from `main`.
+struct Ctx<'a> {
+    wv: &'a WebView,
+    window: &'a Window,
+    bar: &'a Toolbar,
+    session: &'a Rc<RefCell<Session>>,
+    shield: &'a Shield,
+    script_id: &'a Rc<RefCell<String>>,
+    dark: bool,
+}
+
+fn handle(e: UserEvent, c: &Ctx) {
+    let Ctx {
+        wv,
+        window,
+        bar,
+        session,
+        shield,
+        script_id,
+        dark,
+    } = *c;
     match e {
         UserEvent::Go(text) if !text.trim().is_empty() => {
             session.borrow_mut().pending_http = None;
@@ -250,26 +281,44 @@ fn handle(
         UserEvent::Go(_) => {}
         UserEvent::Cancel => {
             let _ = wv.focus();
-            bar.set_text(&wv.url().unwrap_or_default());
+            bar.set_url(&wv.url().unwrap_or_default());
         }
-        UserEvent::FocusBar => bar.focus_all(),
+        UserEvent::Back => win::navigate(wv, Nav::Back),
+        UserEvent::Forward => win::navigate(wv, Nav::Forward),
+        UserEvent::Stop => win::navigate(wv, Nav::Stop),
+        UserEvent::Reload => {
+            let _ = wv.reload();
+        }
+        UserEvent::Loaded => bar.set_loading(false),
+        UserEvent::History(back, forward) => bar.set_history(back, forward),
+        UserEvent::FocusBar => bar.focus_address(),
         UserEvent::Url(u) => {
             if !u.starts_with("about:") && !u.starts_with("data:") {
-                bar.set_text(&u);
+                bar.set_url(&u);
             }
+            bar.advance(0.6);
         }
         UserEvent::Title(t) => {
             session.borrow_mut().page_title = t;
             set_title(window, &session.borrow());
         }
-        UserEvent::Blocked => set_title(window, &session.borrow()),
+        UserEvent::Blocked => bar.set_blocked(session.borrow().blocked),
         UserEvent::Navigating(u) => {
             let c = shield.cosmetics(&u);
             let mut s = session.borrow_mut();
             (s.exceptions, s.generichide) = (c.exceptions, c.generichide);
             drop(s);
             win::set_page_script(wv, &c.script, script_id);
-            set_title(window, &session.borrow());
+            // Websites expect a white canvas; our own blank/internal pages
+            // keep the chrome colour so dark mode never flashes white.
+            let web = u.starts_with("http://") || u.starts_with("https://");
+            let _ = wv.set_background_color(if web {
+                (255, 255, 255, 255)
+            } else {
+                toolbar::page_background(dark)
+            });
+            bar.set_loading(true);
+            bar.set_blocked(0);
         }
         UserEvent::Generic(names) => {
             let s = session.borrow();
@@ -289,7 +338,7 @@ fn handle(
             if s.upgraded.remove(&u) {
                 let http = u.replacen("https://", "http://", 1);
                 let page = not_secure_page(url::host(&http));
-                bar.set_text(&http);
+                bar.set_url(&http);
                 s.pending_http = Some(http);
                 drop(s);
                 let _ = wv.load_html(&page);
@@ -310,24 +359,20 @@ fn handle(
     }
 }
 
-/// "Page title - Zurfer (12 blocked)".
+/// "Page title - Zurfer".
 fn set_title(window: &Window, s: &Session) {
-    let mut title = if s.page_title.is_empty() {
+    window.set_title(&if s.page_title.is_empty() {
         "Zurfer".to_string()
     } else {
         format!("{} - Zurfer", s.page_title)
-    };
-    if s.blocked > 0 {
-        title.push_str(&format!(" ({} blocked)", s.blocked));
-    }
-    window.set_title(&title);
+    });
 }
 
 /// Address bar on top, page below, in physical pixels.
-fn layout(window: &Window, bar: &mut Bar, wv: &WebView) {
+fn layout(window: &Window, bar: &Toolbar, wv: &WebView) {
     let size = window.inner_size();
     let scale = window.scale_factor();
-    let bar_px = (BAR_HEIGHT * scale).round() as u32;
+    let bar_px = (toolbar::HEIGHT * scale).round() as u32;
     bar.layout(size.width, bar_px, scale);
     let _ = wv.set_bounds(Rect {
         position: PhysicalPosition::new(0, bar_px as i32).into(),

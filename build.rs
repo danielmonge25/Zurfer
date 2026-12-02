@@ -14,6 +14,14 @@ use adblock::lists::{FilterSet, ParseOptions};
 use adblock::resources::PermissionMask;
 
 fn main() {
+    // Common Controls v6: modern control styles and the address-bar hint
+    // text. Embedded by the linker, no resource compiler needed.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32'              name='Microsoft.Windows.Common-Controls' version='6.0.0.0'              processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    }
     println!("cargo:rerun-if-changed=lists");
     let mut lists: Vec<_> = fs::read_dir("lists")
         .expect("lists/ folder")
