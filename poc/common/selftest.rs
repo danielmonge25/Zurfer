@@ -57,9 +57,14 @@ const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>zurfer selftes
 <script src="/ads/tracker.js"></script>
 <script>
 localStorage.setItem('zmark', 'ZURFERMARKLOCALSTORAGE7f3a');
+let sent = false;
+// Report anyway if IndexedDB never answers (unsupported engines).
+setTimeout(() => report(typeof indexedDB === 'undefined' ? 'unsupported' : 'timeout'), 3000);
 const req = indexedDB.open('zdb', 1);
 req.onupgradeneeded = () => req.result.createObjectStore('s');
 function report(idb) {
+  if (sent) return;
+  sent = true;
   const q = new URLSearchParams({
     tracker_ran: String(window.__trackerLoaded === true),
     css_hidden: String(getComputedStyle(document.getElementById('ad')).display === 'none'),

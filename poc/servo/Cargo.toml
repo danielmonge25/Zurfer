@@ -1,0 +1,29 @@
+[package]
+name = "zurfer-poc-servo"
+version = "0.0.0"
+description = "Phase 0 proof-of-concept: Servo embedded"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+# Own workspace: Servo is large and slow to build, so it stays out of the
+# main workspace and CI.
+[workspace]
+
+[dependencies]
+# MPL-2.0. Default features: bundled resources, clipboard, devtools, JIT,
+# multiprocess. Devtools left out (opens a server; not wanted).
+servo = { version = "0.8", default-features = false, features = ["bundled", "js_jit", "multiprocess"] }
+winit = "0.30"
+euclid = "0.22"
+url = "2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+http = "1"
+surfman = "0.14"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
