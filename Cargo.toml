@@ -1,4 +1,28 @@
-# Phase 0: only the WebView2 proof-of-concept is a workspace member.
+[package]
+name = "zurfer"
+version = "0.1.0"
+description = "A minimalist, private web browser"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Apache-2.0 OR MIT. Default features are Linux-only (webkit2gtk, x11).
+wry = { version = "0.58", default-features = false }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(windows)'.dependencies]
+# Both already in the tree through wry: direct WebView2 and Win32 access.
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 # The Servo PoC (poc/servo) is its own workspace: it is large and slow to
 # build, so it is kept out of normal builds and CI.
 [workspace]

@@ -2413,6 +2413,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zurfer"
+version = "0.1.0"
+dependencies = [
+ "tao",
+ "webview2-com",
+ "windows",
+ "wry",
+]
+
+[[package]]
 name = "zurfer-poc-wry"
 version = "0.0.0"
 dependencies = [
