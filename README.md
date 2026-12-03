@@ -136,7 +136,7 @@ connection's DNS settings, set the server to `9.9.9.9` (Quad9) and
 | Ads and trackers are blocked | adblock-rust with EasyList, EasyPrivacy, EasyList Cookie and uBlock Origin lists: network blocking, element hiding, uBlock Origin scriptlets, ad pop-ups dropped. Unit-tested; 97/100 on adblock-tester.com. Lists are compiled into the binary ([lists/](lists/README.md)). |
 | Tracking parameters are removed | `utm_*`, `fbclid`, `gclid`, `msclkid` and others are stripped from every address (unit-tested). |
 | HTTPS only | `http://` addresses are upgraded; if a site has no HTTPS, Zurfer asks before continuing. |
-| No password saving, no autofill | Both switched off in the engine; Edge tracking prevention runs at "strict". |
+| No password saving, no autofill | Both switched off in the engine; Edge tracking prevention runs at "balanced" (third-party cookies stay blocked by InPrivate). |
 
 ## Network requests Zurfer itself makes
 
