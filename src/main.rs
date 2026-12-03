@@ -606,6 +606,9 @@ impl App {
             BarEvent::CloseActiveTab => self.close_tab(self.active),
             BarEvent::SelectTab(i) => self.activate(i.min(n - 1)),
             BarEvent::NextTab => self.activate((self.active + 1) % n),
+            BarEvent::MoveTab(from, to) => self.move_tab(from, to),
+            BarEvent::MoveActiveLeft => self.move_tab(self.active, self.active.saturating_sub(1)),
+            BarEvent::MoveActiveRight => self.move_tab(self.active, (self.active + 1).min(n - 1)),
             BarEvent::PrevTab => self.activate((self.active + n - 1) % n),
             BarEvent::ReopenTab => {
                 if let Some(u) = self.closed.pop() {
@@ -620,6 +623,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Moves tab `from` to position `to`; the moved tab becomes active.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = to;
+        self.sync_tabs();
     }
 
     /// Per-site switches for the current page (session only).
