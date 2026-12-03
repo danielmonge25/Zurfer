@@ -177,7 +177,8 @@ pub fn install_hooks(
             Ok(())
         })()
     };
-    result.expect("install WebView2 hooks");
+    // A missing feature on an unusually old runtime degrades, never crashes.
+    let _ = result;
 }
 
 /// adblock request type for a WebView2 resource context. Frames arrive as
@@ -210,12 +211,19 @@ pub fn install_blocker(
     // SAFETY: COM calls on interfaces owned by `webview`, on the UI thread.
     let result: windows::core::Result<()> = unsafe {
         (|| {
-            core.cast::<ICoreWebView2_22>()?
-                .AddWebResourceRequestedFilterWithRequestSourceKinds(
+            // All sources (frames, workers) on current runtimes; older
+            // runtimes (before 2024) get the document-level filter.
+            match core.cast::<ICoreWebView2_22>() {
+                Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                     w!("*"),
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-                )?;
+                )?,
+                Err(_) => core.AddWebResourceRequestedFilter(
+                    w!("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )?,
+            }
             let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let request = args.Request()?;
@@ -238,7 +246,7 @@ pub fn install_blocker(
             core.add_WebResourceRequested(&handler, &mut token)
         })()
     };
-    result.expect("install request blocker");
+    let _ = result; // see install_hooks: degrade, never crash
 }
 
 /// Replaces the document-start script of the page being opened (its
@@ -469,5 +477,21 @@ pub fn confirm(owner: isize, title: &str, text: &str) -> bool {
             windows::core::PCWSTR(t.as_ptr()),
             MB_YESNO | MB_ICONWARNING,
         ) == IDYES
+    }
+}
+
+/// Is the WebView2 Runtime (the engine) installed?
+pub fn engine_installed() -> bool {
+    let mut version = PWSTR::null();
+    // SAFETY: documented loader call; the returned string is freed by
+    // take_pwstr.
+    unsafe {
+        let ok = GetAvailableCoreWebView2BrowserVersionString(
+            windows::core::PCWSTR::null(),
+            &mut version,
+        )
+        .is_ok();
+        let version = webview2_com::take_pwstr(version);
+        ok && !version.is_empty()
     }
 }
