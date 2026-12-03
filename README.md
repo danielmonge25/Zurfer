@@ -4,7 +4,7 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.3.1.** A working tabbed browser on WebView2 via `wry`
+> **Status: v0.4.0.** A working tabbed browser on WebView2 via `wry`
 > ([why](docs/phase0-engine-evaluation.md)). Download it from
 > [Releases](https://github.com/danielmonge25/Zurfer/releases).
 
@@ -38,8 +38,8 @@ The look is neo-minimal and dark (it follows the Windows light/dark
 setting): the tab row doubles as the title bar (tabs, then minimize /
 maximize / close), over one graphite toolbar, thin icons from Windows'
 own icon font, a rounded address pill, a teal loading line, and a shield
-with the number of requests blocked on the page (click it to turn blocking
-off for that site, for this session). It is all native Win32 drawing: no
+with the number of requests blocked on the page (click it for the per-site
+switches). It is all native Win32 drawing: no
 images, no extra process, no CPU use when idle.
 
 | Key | Action |
@@ -48,6 +48,9 @@ images, no extra process, no CPU use when idle.
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab (also Ctrl+PgDn / PgUp) |
 | Ctrl+1 … Ctrl+8, Ctrl+9 | Go to tab 1–8, last tab |
 | Ctrl+Shift+T | Reopen a closed tab (this session only) |
+| Ctrl+Shift+N | New isolated tab |
+| Ctrl+Shift+C | Copy the address without trackers |
+| Ctrl+Shift+Del | Burn: forget everything now |
 | Ctrl+L, Alt+D, F6 | Go to the address bar |
 | Alt+Left / Alt+Right | Back / forward |
 | F5, Ctrl+R | Reload |
@@ -58,6 +61,28 @@ images, no extra process, no CPU use when idle.
 
 The address pill completes what you type from the sites you visited this
 session (kept in memory only): type `wi`, see `wikipedia.org`, press Enter.
+
+### What makes Zurfer different
+
+Zurfer is the browser that forgets. Beyond wiping everything on exit:
+
+- **Burn** (Ctrl+Shift+Del, ⋯ menu or `> burn`): close every tab and forget
+  the whole session (cookies, logins, history, cache) without restarting.
+- **Isolated tabs** (Ctrl+Shift+N): a tab with its own engine profile that
+  shares nothing with your other tabs, not even session cookies, and is
+  wiped the moment it closes. Marked with a lock; links opened from it stay
+  isolated.
+- **Command bar**: type `>` in the address pill for actions (`> reader`,
+  `> burn`, `> isolated`, `> copy`, `> mute`, `> lite`, `> js`, `> block`,
+  `> dark`; `> help` lists them) and short prefixes for site searches:
+  `w` Wikipedia, `yt` YouTube, `gh` GitHub, `m` Maps, `r` Reddit
+  (e.g. `w rust`).
+- **Per-site switches** (click the shield): ads and trackers, JavaScript,
+  and images/video ("lite" mode for slow connections), session only.
+- **Cookie banners rejected**, not just hidden (uBlock Origin's cookie-notice
+  list).
+- **Copy clean link** (Ctrl+Shift+C): the address minus tracking parameters.
+- **Tab sound indicator** with click-to-mute; sleeping tabs are dimmed.
 
 **Reader mode** (the book button or F9) turns an article into plain text in
 a calm reading column, with nothing else on the page.
@@ -115,7 +140,7 @@ nothing but a plain `Zurfer` user agent:
 - `https://easylist.to/easylist/easylist.txt`
 - `https://easylist.to/easylist/easyprivacy.txt`
 - `https://secure.fanboy.co.nz/fanboy-cookiemonster.txt`
-- `https://ublockorigin.github.io/uAssets/filters/{filters,badware,privacy,quick-fixes,unbreak}.txt`
+- `https://ublockorigin.github.io/uAssets/filters/{filters,badware,privacy,quick-fixes,unbreak,annoyances-cookies}.txt`
 
 They are compiled into `%APPDATA%\Zurfer\listsilters.dat` and used from
 the next start; if anything fails, the previous lists stay. No telemetry,

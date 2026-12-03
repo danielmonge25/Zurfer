@@ -6,6 +6,31 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
+### Added
+
+- Burn (Ctrl+Shift+Del, menu, `> burn`): close all tabs and forget the
+  whole session without restarting; old profiles are wiped in the
+  background.
+- Isolated tabs (Ctrl+Shift+N): own engine profile, shares nothing, wiped
+  on close; marked with a lock.
+- Command bar in the address pill (`> reader`, `> burn`, `> lite`, ...) and
+  site-search prefixes (`w`, `yt`, `gh`, `m`, `r`).
+- Shield menu: per-site switches for blocking, JavaScript and images/video
+  (lite mode), session only.
+- Cookie banners are rejected via uBlock Origin's cookie-notice list.
+- Copy clean link (Ctrl+Shift+C).
+- Tab sound indicator with click-to-mute; sleeping tabs drawn dimmer.
+
+### Changed
+
+- User agent without the "Edg/" token (looks like plain Chromium).
+- Edge's built-in tracker blocking runs at "balanced" (the ad blocker
+  covers trackers; "strict" broke some sign-ins). Third-party cookies stay
+  blocked (verified).
+- Removed the Phase 0 proofs-of-concept from the repository (in history).
+
 ## [0.3.1] - 2026-12-02
 
 ### Changed
