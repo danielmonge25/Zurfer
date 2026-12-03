@@ -4,9 +4,13 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.4.4.** A working tabbed browser on WebView2 via `wry`
-> ([why](docs/phase0-engine-evaluation.md)). Download it from
-> [Releases](https://github.com/danielmonge25/Zurfer/releases).
+> **Zurfer 1.0.** Download it from
+> [Releases](https://github.com/danielmonge25/Zurfer/releases). Built on
+> WebView2 via `wry` ([why](docs/phase0-engine-evaluation.md)).
+
+| | |
+|---|---|
+| ![New tab](docs/screenshots/new-tab.png) | ![Browsing](docs/screenshots/browsing.png) |
 
 ## What Zurfer is
 
@@ -89,7 +93,9 @@ Zurfer is the browser that forgets. Beyond wiping everything on exit:
 **Reader mode** (the book button or F9) turns an article into plain text in
 a calm reading column, with nothing else on the page.
 
-Links that open a new window open in a new tab. Tabs you have not looked at
+Links that open a new window open in a new tab; sign-in and payment
+pop-ups (Google, PayPal, ...) open as real pop-up windows so the site gets
+its answer back. Tabs you have not looked at
 for 2 minutes are suspended, and after 10 minutes unloaded (they reload when
 you click them); tabs playing sound are left alone.
 
@@ -153,6 +159,17 @@ The WebView2 Runtime is Microsoft's engine and could make requests of its
 own (governed by your Windows privacy settings; Zurfer turns off SmartScreen
 lookups). Measured: **no connections** from Zurfer or the engine while idle
 on a blank tab (see Benchmarks).
+
+## Known limitations
+
+- **Not code-signed yet**: Windows SmartScreen may warn on first run
+  ("More info" → "Run anyway"). Verify downloads with `SHA256SUMS.txt`.
+- **Tested on Windows 11.** Windows 10 is supported by the engine but has
+  not been tested by hand.
+- **Screen readers** can read web pages but not Zurfer's own tab row and
+  toolbar (they are custom-drawn); everything is reachable by keyboard.
+- Encrypted DNS is the Windows setting (see Settings); WebView2 offers no
+  per-app DNS-over-HTTPS.
 
 ## Building
 

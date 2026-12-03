@@ -6,6 +6,30 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-03
+
+First stable release.
+
+### Fixed
+
+- Sign-in and payment pop-ups work: sized pop-ups open as real pop-up
+  windows that keep `window.opener` (tested with an opener/postMessage
+  round trip); plain new-window links still open as tabs.
+- After a download, the address bar shows the page you are on, not the
+  download link.
+- Address completion is safe with any text (no byte-slicing across
+  characters).
+
+### Added
+
+- Clear message when the WebView2 Runtime is missing (opens its download
+  page) and a message box instead of a silent exit on unexpected errors.
+- Works on older WebView2 runtimes (request filter fallback); missing
+  optional engine features degrade instead of crashing.
+- Fuzz-style tests: 20,000 random inputs through address handling, 5,000
+  through the settings parser, 3,000 through completion; never panics.
+- README screenshots and a known-limitations section.
+
 ## [0.4.4] - 2026-12-03
 
 ### Added
