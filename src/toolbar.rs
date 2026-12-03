@@ -103,6 +103,45 @@ const ICON_READER: &str = "\u{E736}";
 const ICON_SOUND: &str = "\u{E767}";
 const ICON_MUTED: &str = "\u{E74F}";
 const ICON_LOCK: &str = "\u{E72E}";
+const ICON_CHECK: &str = "\u{E73E}";
+const ICON_CHEVRON: &str = "\u{E76C}";
+
+// Owner-drawn menu structures (winuser.h), defined here to avoid the large
+// `Win32_UI_Controls` feature for two structs.
+#[repr(C)]
+struct MeasureItem {
+    ctl_type: u32,
+    ctl_id: u32,
+    item_id: u32,
+    item_width: u32,
+    item_height: u32,
+    item_data: usize,
+}
+
+#[repr(C)]
+struct DrawItem {
+    ctl_type: u32,
+    ctl_id: u32,
+    item_id: u32,
+    item_action: u32,
+    item_state: u32,
+    hwnd_item: HWND,
+    hdc: HDC,
+    rc_item: RECT,
+    item_data: usize,
+}
+
+const ODT_MENU: u32 = 1;
+const ODS_SELECTED: u32 = 1;
+const ODS_CHECKED: u32 = 8;
+
+/// What one owner-drawn menu row shows.
+struct MenuRow {
+    label: String,
+    shortcut: String,
+    submenu: bool,
+    separator: bool,
+}
 const FLASH_TIMER: usize = 2;
 
 /// Maps a key press to a browser command. Shared by the address pill and
@@ -158,6 +197,8 @@ struct Palette {
     hover: COLORREF,
     accent: COLORREF,
     line: COLORREF,
+    /// Highlighted menu row.
+    select: COLORREF,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -174,6 +215,7 @@ const DARK: Palette = Palette {
     hover: rgb(38, 39, 45),
     accent: rgb(45, 212, 191),
     line: rgb(30, 31, 36),
+    select: rgb(50, 52, 60),
 };
 
 const LIGHT: Palette = Palette {
@@ -186,6 +228,7 @@ const LIGHT: Palette = Palette {
     hover: rgb(232, 232, 237),
     accent: rgb(13, 148, 136),
     line: rgb(222, 222, 228),
+    select: rgb(234, 235, 240),
 };
 
 /// Background colour for Zurfer's own pages, matching the chrome.
@@ -534,7 +577,17 @@ impl Toolbar {
         let s = self.state();
         // SAFETY: a popup menu owned and destroyed here, on the UI thread.
         unsafe {
-            let menu = build_menu(entries)?;
+            // Rows live until the menu is destroyed below.
+            let mut rows = Vec::new();
+            let menu = build_menu(entries, &mut rows)?;
+            let brush = CreateSolidBrush(s.pal.pill);
+            let info = MENUINFO {
+                cbSize: size_of::<MENUINFO>() as u32,
+                fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
+                hbrBack: brush,
+                ..Default::default()
+            };
+            let _ = SetMenuInfo(menu, &info);
             let r = if under_shield {
                 s.shield_rect()
             } else {
@@ -555,40 +608,174 @@ impl Toolbar {
                 None,
             );
             let _ = DestroyMenu(menu);
+            let _ = DeleteObject(brush.into());
+            drop(rows);
             (id.0 > 0).then_some(id.0 as u32)
         }
     }
 }
 
 /// SAFETY: plain menu construction; the caller destroys the returned menu
-/// (submenus are destroyed with it).
-unsafe fn build_menu(entries: &[MenuEntry]) -> Option<HMENU> {
+/// (submenus with it) and keeps `rows` alive until then: each owner-drawn
+/// item carries a pointer to its row.
+// Boxed on purpose: menu items point at their row, and a plain Vec would
+// move rows when it grows.
+#[allow(clippy::vec_box)]
+unsafe fn build_menu(entries: &[MenuEntry], rows: &mut Vec<Box<MenuRow>>) -> Option<HMENU> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         for e in entries {
+            let (label, submenu, separator) = match e {
+                MenuEntry::Item { label, .. } | MenuEntry::Sub { label, .. } => {
+                    (label.as_str(), matches!(e, MenuEntry::Sub { .. }), false)
+                }
+                MenuEntry::Separator => ("", false, true),
+            };
+            let (label, shortcut) = label.split_once('\t').unwrap_or((label, ""));
+            let row = Box::new(MenuRow {
+                label: label.to_string(),
+                shortcut: shortcut.to_string(),
+                submenu,
+                separator,
+            });
+            let data = PCWSTR(&*row as *const MenuRow as *const u16);
+            rows.push(row);
             let _ = match e {
-                MenuEntry::Item { id, label, checked } => {
+                MenuEntry::Item { id, checked, .. } => {
                     let flags = if *checked {
-                        MF_STRING | MF_CHECKED
+                        MF_OWNERDRAW | MF_CHECKED
                     } else {
-                        MF_STRING
+                        MF_OWNERDRAW
                     };
-                    let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
-                    AppendMenuW(menu, flags, *id as usize, PCWSTR(wide.as_ptr()))
+                    AppendMenuW(menu, flags, *id as usize, data)
                 }
-                MenuEntry::Sub { label, items } => {
-                    let sub = build_menu(items)?;
-                    let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
-                    AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(wide.as_ptr()))
+                MenuEntry::Sub { items, .. } => {
+                    let sub = build_menu(items, rows)?;
+                    AppendMenuW(menu, MF_POPUP | MF_OWNERDRAW, sub.0 as usize, data)
                 }
-                MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, None),
+                MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR | MF_OWNERDRAW, 0, data),
             };
         }
         Some(menu)
     }
 }
 
+/// Text width in pixels with `font`.
+fn text_width(hwnd: HWND, font: HFONT, text: &str) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: a screen DC borrowed and released here.
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        let old = SelectObject(hdc, font.into());
+        let mut size = windows::Win32::Foundation::SIZE::default();
+        let _ = GetTextExtentPoint32W(hdc, &wide, &mut size);
+        SelectObject(hdc, old);
+        ReleaseDC(Some(hwnd), hdc);
+        size.cx
+    }
+}
+
 impl State {
+    /// Size of one menu row: roomy, Zurfer's font, shortcut column.
+    fn measure_menu(&self, m: &mut MeasureItem) {
+        // SAFETY: item_data is a live `MenuRow` (see `build_menu`).
+        let row = unsafe { &*(m.item_data as *const MenuRow) };
+        if row.separator {
+            m.item_height = self.px(9.0) as u32;
+            return;
+        }
+        let label = text_width(self.hwnd, self.ui_font, &row.label);
+        let shortcut = text_width(self.hwnd, self.ui_font, &row.shortcut);
+        m.item_width = (self.px(34.0) + label + self.px(40.0) + shortcut + self.px(24.0)) as u32;
+        m.item_height = self.px(32.0) as u32;
+    }
+
+    /// Paints one menu row in the toolbar's palette.
+    fn draw_menu(&self, d: &DrawItem) {
+        // SAFETY: item_data is a live `MenuRow`; the DC belongs to the menu
+        // for the duration of this message.
+        unsafe {
+            let row = &*(d.item_data as *const MenuRow);
+            let p = self.pal;
+            let r = d.rc_item;
+            let hdc = d.hdc;
+            fill(hdc, r, p.pill);
+            if row.separator {
+                let y = (r.top + r.bottom) / 2;
+                fill(
+                    hdc,
+                    rect(r.left + self.px(12.0), y, r.right - self.px(12.0), y + 1),
+                    p.select,
+                );
+                return;
+            }
+            let inset = RECT {
+                left: r.left + self.px(5.0),
+                right: r.right - self.px(5.0),
+                top: r.top + self.px(1.0),
+                bottom: r.bottom - self.px(1.0),
+            };
+            if d.item_state & ODS_SELECTED != 0 {
+                round_rect(hdc, inset, self.px(6.0), p.select, p.select, 0);
+            }
+            SetBkMode(hdc, TRANSPARENT);
+            let old = SelectObject(hdc, self.small_icon_font.into());
+            if d.item_state & ODS_CHECKED != 0 {
+                SetTextColor(hdc, p.accent);
+                text(
+                    hdc,
+                    ICON_CHECK,
+                    RECT {
+                        left: r.left + self.px(10.0),
+                        right: r.left + self.px(30.0),
+                        ..r
+                    },
+                    DT_CENTER,
+                );
+            }
+            if row.submenu {
+                SetTextColor(hdc, p.muted);
+                text(
+                    hdc,
+                    ICON_CHEVRON,
+                    RECT {
+                        left: r.right - self.px(28.0),
+                        right: r.right - self.px(10.0),
+                        ..r
+                    },
+                    DT_CENTER,
+                );
+            }
+            SelectObject(hdc, self.ui_font.into());
+            SetTextColor(hdc, p.text);
+            text(
+                hdc,
+                &row.label,
+                RECT {
+                    left: r.left + self.px(34.0),
+                    ..r
+                },
+                DT_LEFT,
+            );
+            SetTextColor(hdc, p.muted);
+            text(
+                hdc,
+                &row.shortcut,
+                RECT {
+                    right: r.right - self.px(16.0),
+                    ..r
+                },
+                DT_RIGHT,
+            );
+            SelectObject(hdc, old);
+            // Keep Windows from painting its own submenu arrow on top.
+            let _ = ExcludeClipRect(hdc, r.left, r.top, r.right, r.bottom);
+        }
+    }
+
     fn px(&self, v: f64) -> i32 {
         (v * self.scale).round() as i32
     }
@@ -835,6 +1022,23 @@ impl State {
                             hdc,
                             rect(r.left, r.bottom - radius, r.right, r.bottom),
                             p.bg,
+                        );
+                        // Teal accent along the top edge, fading out.
+                        let top = r.top + self.px(1.0);
+                        let bar = rect(r.left + radius, top, r.right - radius, top + self.px(2.0));
+                        gradient(hdc, bar, p.accent, p.bg);
+                    }
+                } else {
+                    // Thin divider between neighbouring inactive tabs.
+                    let next_lit = i + 1 == self.active
+                        || matches!(self.hover, Item::Tab(n) | Item::Close(n) if n == i + 1);
+                    if i + 1 < self.tabs.len() && !next_lit {
+                        let h = (r.bottom - r.top) * 2 / 5;
+                        let y = (r.top + r.bottom - h) / 2;
+                        fill(
+                            hdc,
+                            rect(r.right, y, r.right + self.px(1.0).max(1), y + h),
+                            p.hover,
                         );
                     }
                 }
@@ -1208,6 +1412,20 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
                 LRESULT(0)
             }
+            WM_MEASUREITEM => {
+                let m = &mut *(lp.0 as *mut MeasureItem);
+                if m.ctl_type == ODT_MENU {
+                    s.measure_menu(m);
+                }
+                LRESULT(1)
+            }
+            WM_DRAWITEM => {
+                let d = &*(lp.0 as *const DrawItem);
+                if d.ctl_type == ODT_MENU {
+                    s.draw_menu(d);
+                }
+                LRESULT(1)
+            }
             WM_CTLCOLOREDIT => {
                 let hdc = HDC(wp.0 as _);
                 SetTextColor(hdc, s.pal.text);
@@ -1359,6 +1577,27 @@ unsafe fn fill(hdc: HDC, r: RECT, color: COLORREF) {
         let brush = CreateSolidBrush(color);
         FillRect(hdc, &r, brush);
         let _ = DeleteObject(brush.into());
+    }
+}
+
+/// Horizontal gradient from `from` to `to`, in 2 px slices.
+unsafe fn gradient(hdc: HDC, r: RECT, from: COLORREF, to: COLORREF) {
+    let w = (r.right - r.left).max(1);
+    let mix = |t: f32| {
+        let ch = |shift: u32| {
+            let (a, b) = (
+                ((from.0 >> shift) & 0xFF) as f32,
+                ((to.0 >> shift) & 0xFF) as f32,
+            );
+            ((a + (b - a) * t) as u32) << shift
+        };
+        COLORREF(ch(0) | ch(8) | ch(16))
+    };
+    let mut x = r.left;
+    while x < r.right {
+        let c = mix((x - r.left) as f32 / w as f32);
+        unsafe { fill(hdc, rect(x, r.top, (x + 2).min(r.right), r.bottom), c) };
+        x += 2;
     }
 }
 
