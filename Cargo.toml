@@ -1,6 +1,6 @@
 [package]
 name = "zurfer"
-version = "0.4.1"
+version = "0.4.2"
 description = "A minimalist, private web browser"
 edition.workspace = true
 license.workspace = true
