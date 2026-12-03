@@ -6,6 +6,15 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-02
+
+### Changed
+
+- The tab row is the title bar: one line with only the tabs and the
+  minimize / maximize / close buttons (no window title text). The window
+  keeps its real frame, so dragging the empty tab row, double-click to
+  maximize, Aero Snap and resizing from every edge still work.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
