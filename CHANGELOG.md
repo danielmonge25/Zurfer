@@ -6,6 +6,16 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-03
+
+### Changed
+
+- Menus (the ... menu and the shield menu) are drawn in Zurfer's own
+  style: graphite background, rounded highlight, teal checkmarks, dimmed
+  shortcuts, roomier rows. Still native menus (keyboard, submenus).
+- The active tab has a teal accent fading along its top edge; inactive tabs
+  are separated by thin dividers.
+
 ## [0.4.1] - 2026-12-03
 
 ### Added
