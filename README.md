@@ -4,7 +4,7 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.3.0.** A working tabbed browser on WebView2 via `wry`
+> **Status: v0.3.1.** A working tabbed browser on WebView2 via `wry`
 > ([why](docs/phase0-engine-evaluation.md)). Download it from
 > [Releases](https://github.com/danielmonge25/Zurfer/releases).
 
@@ -35,7 +35,8 @@ time.
 address or a search (DuckDuckGo) in the address pill and press Enter.
 
 The look is neo-minimal and dark (it follows the Windows light/dark
-setting): compact tabs over one graphite toolbar, thin icons from Windows'
+setting): the tab row doubles as the title bar (tabs, then minimize /
+maximize / close), over one graphite toolbar, thin icons from Windows'
 own icon font, a rounded address pill, a teal loading line, and a shield
 with the number of requests blocked on the page (click it to turn blocking
 off for that site, for this session). It is all native Win32 drawing: no
