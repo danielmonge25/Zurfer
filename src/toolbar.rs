@@ -4,15 +4,12 @@
 
 //! The browser chrome: one custom-drawn Win32 window with a compact tab
 //! row on top and the toolbar below it (back / forward / reload, the address
-//! pill, the shield). Plain GDI and Windows' own icon font: no images, no
+//! pill, the shield). The tab row is the title bar: the window keeps its
+//! real frame (resize edges, shadow, snap) but not its caption strip, and
+//! the tab row draws the minimize / maximize / close buttons. Plain GDI and Windows' own icon font: no images, no
 //! extra process, a few KB of code. It animates only while a page loads.
 
-use std::ffi::c_void;
-
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -87,6 +84,11 @@ const ICON_RELOAD: &str = "\u{E72C}";
 const ICON_STOP: &str = "\u{E711}";
 const ICON_SHIELD: &str = "\u{EA18}";
 const ICON_CLOSE: &str = "\u{E8BB}";
+const ICON_MINIMIZE: &str = "\u{E921}";
+const ICON_MAXIMIZE: &str = "\u{E922}";
+const ICON_RESTORE: &str = "\u{E923}";
+/// Windows' own red for a hovered close button.
+const CLOSE_RED: COLORREF = rgb(196, 43, 28);
 const ICON_ADD: &str = "\u{E710}";
 const ICON_MORE: &str = "\u{E712}";
 const ICON_READER: &str = "\u{E736}";
@@ -185,10 +187,15 @@ enum Item {
     Shield,
     Menu,
     Reader,
+    WinMinimize,
+    WinMaximize,
+    WinClose,
 }
 
 struct State {
     hwnd: HWND,
+    /// The top-level window (tao's), whose caption the tab row replaces.
+    parent: HWND,
     edit: HWND,
     pal: Palette,
     pill_brush: HBRUSH,
@@ -239,7 +246,7 @@ impl Toolbar {
         unsafe {
             let instance = GetModuleHandleW(None).expect("module handle");
             let class = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+                style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(toolbar_proc),
                 hInstance: instance.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -285,6 +292,7 @@ impl Toolbar {
             );
             let state = Box::into_raw(Box::new(State {
                 hwnd,
+                parent,
                 edit,
                 pal,
                 pill_brush: CreateSolidBrush(pal.pill),
@@ -317,8 +325,17 @@ impl Toolbar {
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             let _ = SetWindowSubclass(edit, Some(edit_proc), 1, state as usize);
-            set_dwm_color(parent, DWMWA_CAPTION_COLOR, pal.strip);
-            set_dwm_color(parent, DWMWA_TEXT_COLOR, pal.muted);
+            let _ = SetWindowSubclass(parent, Some(frame_proc), 2, state as usize);
+            // Recompute the frame now that frame_proc drops the caption.
+            let _ = SetWindowPos(
+                parent,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
             Toolbar { state }
         }
     }
@@ -463,10 +480,6 @@ impl Toolbar {
             let _ = DeleteObject(s.pill_focus_brush.into());
             s.pill_brush = CreateSolidBrush(s.pal.pill);
             s.pill_focus_brush = CreateSolidBrush(s.pal.pill_focus);
-            if let Ok(parent) = GetParent(s.hwnd) {
-                set_dwm_color(parent, DWMWA_CAPTION_COLOR, s.pal.strip);
-                set_dwm_color(parent, DWMWA_TEXT_COLOR, s.pal.muted);
-            }
             let _ = InvalidateRect(Some(s.edit), None, true);
         }
         s.invalidate();
@@ -545,7 +558,9 @@ impl State {
 
     fn tab_width(&self) -> i32 {
         let n = self.tabs.len().max(1) as i32;
-        let room = self.width - self.px(8.0) - self.px(40.0);
+        // Leave room for "+", a strip to drag the window by, and the
+        // three window buttons.
+        let room = self.width - self.px(8.0) - self.px(40.0) - self.px(48.0) - self.px(138.0);
         (room / n).clamp(self.px(48.0), self.px(220.0))
     }
 
@@ -582,6 +597,23 @@ impl State {
             right: left + size,
             bottom: top + size,
         }
+    }
+
+    /// Window buttons, right to left: 0 close, 1 maximize, 2 minimize.
+    fn window_button_rect(&self, index: i32) -> RECT {
+        let w = self.px(46.0);
+        let right = self.width - index * w;
+        RECT {
+            left: right - w,
+            top: 0,
+            right,
+            bottom: self.tabs_bottom(),
+        }
+    }
+
+    fn maximized(&self) -> bool {
+        // SAFETY: plain query on our parent window.
+        unsafe { IsZoomed(self.parent).as_bool() }
     }
 
     fn button_rect(&self, index: i32) -> RECT {
@@ -650,6 +682,14 @@ impl State {
 
     fn item_at(&self, x: i32, y: i32) -> Item {
         let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        for (i, item) in [Item::WinClose, Item::WinMaximize, Item::WinMinimize]
+            .into_iter()
+            .enumerate()
+        {
+            if inside(self.window_button_rect(i as i32)) {
+                return item;
+            }
+        }
         for i in 0..self.tabs.len() {
             if inside(self.tab_rect(i)) {
                 let close_visible = self.tab_width() > self.px(70.0) || i == self.active;
@@ -771,6 +811,43 @@ impl State {
             SetTextColor(hdc, p.muted);
             text(hdc, ICON_ADD, plus, DT_CENTER);
 
+            // Window buttons, flat like Windows' own.
+            let max_icon = if self.maximized() {
+                ICON_RESTORE
+            } else {
+                ICON_MAXIMIZE
+            };
+            let buttons = [
+                (Item::WinClose, ICON_CLOSE),
+                (Item::WinMaximize, max_icon),
+                (Item::WinMinimize, ICON_MINIMIZE),
+            ];
+            for (i, (item, icon)) in buttons.into_iter().enumerate() {
+                let r = self.window_button_rect(i as i32);
+                let hot = self.hover == item;
+                if hot {
+                    fill(
+                        hdc,
+                        r,
+                        if item == Item::WinClose {
+                            CLOSE_RED
+                        } else {
+                            p.hover
+                        },
+                    );
+                }
+                let white = rgb(255, 255, 255);
+                SetTextColor(
+                    hdc,
+                    if hot && item == Item::WinClose {
+                        white
+                    } else {
+                        p.text
+                    },
+                );
+                text(hdc, icon, r, DT_CENTER);
+            }
+
             // Toolbar buttons.
             SelectObject(hdc, self.icon_font.into());
             let reload_icon = if self.loading { ICON_STOP } else { ICON_RELOAD };
@@ -883,9 +960,32 @@ impl State {
             Item::Shield => BarEvent::Shield,
             Item::Menu => BarEvent::Menu,
             Item::Reader => BarEvent::Reader,
+            Item::WinMinimize | Item::WinMaximize | Item::WinClose => {
+                // SAFETY: plain window commands on our parent window.
+                unsafe {
+                    let _ = match item {
+                        Item::WinMinimize => ShowWindow(self.parent, SW_MINIMIZE),
+                        Item::WinMaximize if self.maximized() => {
+                            ShowWindow(self.parent, SW_RESTORE)
+                        }
+                        Item::WinMaximize => ShowWindow(self.parent, SW_MAXIMIZE),
+                        _ => PostMessageW(Some(self.parent), WM_CLOSE, WPARAM(0), LPARAM(0))
+                            .is_ok()
+                            .into(),
+                    };
+                }
+                return;
+            }
             _ => return,
         };
         (self.on_event)(event);
+    }
+
+    /// True where the tab row should act as title bar or top resize edge,
+    /// so the toolbar lets the mouse through to the parent window.
+    fn is_frame(&self, x: i32, y: i32) -> bool {
+        (y < self.tabs_bottom() && self.item_at(x, y) == Item::None)
+            || (!self.maximized() && y < self.px(5.0))
     }
 }
 
@@ -993,10 +1093,16 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
                 LRESULT(0)
             }
-            // Double click on the empty tab row opens a new tab.
-            WM_LBUTTONDBLCLK if y < s.tabs_bottom() && s.item_at(x, y) == Item::None => {
-                (s.on_event)(BarEvent::NewTab);
-                LRESULT(0)
+            // Empty tab row and top edge: let the parent window handle the
+            // mouse (drag, double-click to maximize, snap, resize).
+            WM_NCHITTEST => {
+                let mut pt = POINT { x, y };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                if s.is_frame(pt.x, pt.y) {
+                    LRESULT(-1) // HTTRANSPARENT
+                } else {
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                }
             }
             WM_TIMER if wp.0 == ANIMATION_TIMER => {
                 s.tick();
@@ -1196,11 +1302,64 @@ unsafe fn text(hdc: HDC, s: &str, mut r: RECT, align: DRAW_TEXT_FORMAT) {
     }
 }
 
-fn set_dwm_color(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, color: COLORREF) {
-    // SAFETY: documented attribute with a 4-byte COLORREF; failure (Windows
-    // 10) is harmless.
+/// Hook on the top-level window: removes the caption strip (keeping the
+/// resize frame and shadow) and makes the empty tab row its title bar.
+extern "system" fn frame_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    // SAFETY: `data` is the leaked `State`; `lp` points to the documented
+    // NCCALCSIZE_PARAMS when `wp` is non-zero.
     unsafe {
-        let _ = DwmSetWindowAttribute(hwnd, attr, &color as *const COLORREF as *const c_void, 4);
+        let s = &*(data as *const State);
+        match msg {
+            WM_NCCALCSIZE if wp.0 != 0 => {
+                let params = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
+                let (top, left) = (params.rgrc[0].top, params.rgrc[0].left);
+                let r = DefSubclassProc(hwnd, msg, wp, lp);
+                // Keep Windows' side/bottom frame, drop the caption. A
+                // maximized window hangs its frame off-screen: inset the top
+                // by the same thickness as the sides.
+                let frame = params.rgrc[0].left - left;
+                params.rgrc[0].top = if IsZoomed(hwnd).as_bool() {
+                    top + frame
+                } else {
+                    top
+                };
+                r
+            }
+            WM_NCHITTEST => {
+                let r = DefSubclassProc(hwnd, msg, wp, lp);
+                if r.0 != HTCLIENT as isize {
+                    return r;
+                }
+                let mut pt = POINT {
+                    x: (lp.0 & 0xFFFF) as i16 as i32,
+                    y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                if !s.maximized() && pt.y < s.px(5.0) {
+                    let edge = s.px(12.0);
+                    let hit = if pt.x < edge {
+                        HTTOPLEFT
+                    } else if pt.x >= s.width - edge {
+                        HTTOPRIGHT
+                    } else {
+                        HTTOP
+                    };
+                    return LRESULT(hit as isize);
+                }
+                if pt.y < s.tabs_bottom() && s.item_at(pt.x, pt.y) == Item::None {
+                    return LRESULT(HTCAPTION as isize);
+                }
+                r
+            }
+            _ => DefSubclassProc(hwnd, msg, wp, lp),
+        }
     }
 }
 
