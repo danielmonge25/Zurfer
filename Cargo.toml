@@ -1,6 +1,6 @@
 [package]
 name = "zurfer"
-version = "0.3.1"
+version = "0.4.0"
 description = "A minimalist, private web browser"
 edition.workspace = true
 license.workspace = true
@@ -34,18 +34,16 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_System_LibraryLoader",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# The Servo PoC (poc/servo) is its own workspace: it is large and slow to
-# build, so it is kept out of normal builds and CI.
 [workspace]
 resolver = "3"
-members = ["poc/wry"]
-exclude = ["poc/servo"]
 
 [workspace.package]
 edition = "2024"
