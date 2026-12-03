@@ -1023,10 +1023,6 @@ impl State {
                             rect(r.left, r.bottom - radius, r.right, r.bottom),
                             p.bg,
                         );
-                        // Teal accent along the top edge, fading out.
-                        let top = r.top + self.px(1.0);
-                        let bar = rect(r.left + radius, top, r.right - radius, top + self.px(2.0));
-                        gradient(hdc, bar, p.accent, p.bg);
                     }
                 } else {
                     // Thin divider between neighbouring inactive tabs.
@@ -1577,27 +1573,6 @@ unsafe fn fill(hdc: HDC, r: RECT, color: COLORREF) {
         let brush = CreateSolidBrush(color);
         FillRect(hdc, &r, brush);
         let _ = DeleteObject(brush.into());
-    }
-}
-
-/// Horizontal gradient from `from` to `to`, in 2 px slices.
-unsafe fn gradient(hdc: HDC, r: RECT, from: COLORREF, to: COLORREF) {
-    let w = (r.right - r.left).max(1);
-    let mix = |t: f32| {
-        let ch = |shift: u32| {
-            let (a, b) = (
-                ((from.0 >> shift) & 0xFF) as f32,
-                ((to.0 >> shift) & 0xFF) as f32,
-            );
-            ((a + (b - a) * t) as u32) << shift
-        };
-        COLORREF(ch(0) | ch(8) | ch(16))
-    };
-    let mut x = r.left;
-    while x < r.right {
-        let c = mix((x - r.left) as f32 / w as f32);
-        unsafe { fill(hdc, rect(x, r.top, (x + 2).min(r.right), r.bottom), c) };
-        x += 2;
     }
 }
 
