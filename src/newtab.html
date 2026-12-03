@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>New tab</title>
+<style>
+html,body{height:100%;margin:0}
+body{display:grid;place-items:center;background:#fff;color:#1b1b1f;font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;user-select:none;cursor:default}
+@media (prefers-color-scheme:dark){body{background:#16171b;color:#e8e8ec}}
+main{text-align:center;margin-top:-8vh}
+.mark{display:inline-flex;align-items:center;gap:.7em;font-size:13px;letter-spacing:.42em;opacity:.7}
+svg{width:20px;height:20px}
+#t{font-size:84px;font-weight:200;line-height:1;margin:.32em 0 .18em;font-variant-numeric:tabular-nums}
+#d{font-size:15px;opacity:.5}
+</style>
+<main>
+<div class="mark"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="5.5" fill="#2dd4bf"/><path d="M6 6H18V9.4L10.9 14.6H18V18H6V14.6L13.1 9.4H6Z" fill="#0d0e11"/></svg>ZURFER</div>
+<div id="t"></div>
+<div id="d"></div>
+</main>
+<script>
+// Updates on the minute only: no ticking timer, no idle CPU.
+(function tick() {
+  const n = new Date();
+  t.textContent = n.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  d.textContent = n.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+  setTimeout(tick, 60000 - n.getSeconds() * 1000 - n.getMilliseconds() + 50);
+})();
+</script>

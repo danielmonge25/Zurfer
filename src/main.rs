@@ -319,8 +319,14 @@ impl App {
             Some(ctx) => ctx,
             None => &mut self.ctx,
         };
-        let wv = WebViewBuilder::new_with_web_context(ctx)
-            .with_url(url)
+        let builder = WebViewBuilder::new_with_web_context(ctx);
+        // A blank tab shows the built-in new-tab page (mark, clock, date).
+        let builder = if url == "about:blank" {
+            builder.with_html(include_str!("newtab.html"))
+        } else {
+            builder.with_url(url)
+        };
+        let wv = builder
             .with_visible(visible)
             .with_bounds(bounds)
             .with_additional_browser_args(args)
@@ -905,7 +911,11 @@ impl App {
                 if !tab.isolated {
                     self.bar.add_visit(&u);
                 }
-                tab.url = u;
+                // Built-in pages (new tab, "not secure") load as data: URLs;
+                // keep the address the tab stands for.
+                if !u.starts_with("data:") {
+                    tab.url = u;
+                }
             }
             TabEvent::Url(u) => {
                 if !u.starts_with("data:") {
