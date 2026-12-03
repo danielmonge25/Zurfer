@@ -6,6 +6,13 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-03
+
+### Changed
+
+- Removed the teal accent line on the active tab: simpler look. The active
+  tab still merges into the toolbar; inactive tabs keep thin dividers.
+
 ## [0.4.2] - 2026-12-03
 
 ### Changed

@@ -4,7 +4,7 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.4.2.** A working tabbed browser on WebView2 via `wry`
+> **Status: v0.4.3.** A working tabbed browser on WebView2 via `wry`
 > ([why](docs/phase0-engine-evaluation.md)). Download it from
 > [Releases](https://github.com/danielmonge25/Zurfer/releases).
 
