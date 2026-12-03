@@ -205,6 +205,15 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_never_panics() {
+        for s in crate::url::tests::random_inputs(5_000) {
+            let c = Config::parse(&s);
+            let _ = Config::parse(&format!("search = {s}\ntheme = {s}\nmax_renderers = {s}"));
+            assert_eq!(Config::parse(&c.to_text()), c);
+        }
+    }
+
+    #[test]
     fn tolerates_junk() {
         let c = Config::parse(
             "search = \"brave\" # comment\nblocking=false\nmax_renderers = 999\n\

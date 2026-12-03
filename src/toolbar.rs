@@ -625,6 +625,26 @@ impl Toolbar {
     }
 }
 
+/// The part of the first candidate that extends `typed` (sites first, then
+/// pages). ASCII case-insensitive: lowercasing other scripts can change byte
+/// lengths, and slicing must stay on character boundaries.
+fn completion<'a>(
+    mut candidates: impl Iterator<Item = &'a String>,
+    typed: &str,
+) -> Option<&'a str> {
+    let t = typed.to_ascii_lowercase();
+    let t = t.strip_prefix("https://").unwrap_or(&t);
+    let t = t.strip_prefix("www.").unwrap_or(t);
+    if t.is_empty() {
+        return None;
+    }
+    candidates
+        .find(|c| {
+            c.len() > t.len() && c.is_char_boundary(t.len()) && c[..t.len()].eq_ignore_ascii_case(t)
+        })
+        .map(|c| &c[t.len()..])
+}
+
 /// SAFETY: plain menu construction; the caller destroys the returned menu
 /// (submenus with it) and keeps `rows` alive until then: each owner-drawn
 /// item carries a pointer to its row.
@@ -926,17 +946,7 @@ impl State {
 
     /// Completes `typed` from this session's visits: sites first, then pages.
     fn complete(&self, typed: &str) -> Option<&str> {
-        let t = typed.to_lowercase();
-        let t = t.strip_prefix("https://").unwrap_or(&t);
-        let t = t.strip_prefix("www.").unwrap_or(t);
-        if t.is_empty() {
-            return None;
-        }
-        self.hosts
-            .iter()
-            .chain(&self.pages)
-            .find(|c| c.len() > t.len() && c.to_lowercase().starts_with(t))
-            .map(|c| &c[t.len()..])
+        completion(self.hosts.iter().chain(&self.pages), typed)
     }
 
     fn item_at(&self, x: i32, y: i32) -> Item {
@@ -1713,6 +1723,22 @@ extern "system" fn frame_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_works_and_never_panics() {
+        let sites = ["wikipedia.org".to_string(), "youtube.com".to_string()];
+        assert_eq!(completion(sites.iter(), "Wi"), Some("kipedia.org"));
+        assert_eq!(
+            completion(sites.iter(), "https://www.you"),
+            Some("tube.com")
+        );
+        assert_eq!(completion(sites.iter(), "x"), None);
+        let junk = crate::url::tests::random_inputs(3_000);
+        for typed in &junk {
+            let _ = completion(junk.iter(), typed);
+            let _ = completion(sites.iter(), typed);
+        }
+    }
 
     #[test]
     fn shortcuts_map_to_commands() {

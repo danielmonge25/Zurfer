@@ -155,8 +155,77 @@ fn encode(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Random strings for fuzz-style tests: ASCII, URL punctuation and
+    /// multi-byte characters, from a tiny xorshift generator (no crates).
+    pub(crate) fn random_inputs(n: usize) -> Vec<String> {
+        const PIECES: &[&str] = &[
+            "a",
+            "Z",
+            "0",
+            " ",
+            ".",
+            "/",
+            "?",
+            "#",
+            "&",
+            "=",
+            "%",
+            ":",
+            "@",
+            "[",
+            "]",
+            "-",
+            "_",
+            "utm_",
+            "http://",
+            "https://",
+            "www.",
+            "about:",
+            "data:",
+            "w ",
+            "> ",
+            "\u{e9}",
+            "\u{1F600}",
+            "\u{200B}",
+            "\t",
+            "\n",
+            "\"",
+            "\\",
+        ];
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        (0..n)
+            .map(|_| {
+                let len = (next() % 24) as usize;
+                (0..len)
+                    .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fuzz_never_panics() {
+        for s in random_inputs(20_000) {
+            let u = from_input(&s, DDG);
+            let _ = (clean(&s), clean(&u), upgrade(&s), upgrade(&u));
+            let _ = (
+                host(&s),
+                host(&u),
+                display(&s),
+                display(&u),
+                plain_user_agent(&s),
+            );
+        }
+    }
 
     const DDG: &str = "https://duckduckgo.com/?q=%s";
 

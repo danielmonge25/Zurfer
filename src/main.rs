@@ -143,6 +143,31 @@ struct App {
 }
 
 fn main() {
+    // No console in release builds: show unexpected errors instead of
+    // vanishing. (The temporary profile is wiped on the next start.)
+    std::panic::set_hook(Box::new(|info| {
+        win::message_box(
+            0,
+            "Zurfer",
+            &format!(
+                "Zurfer stopped because of an unexpected error:
+
+{info}
+
+                 Please report it at github.com/danielmonge25/Zurfer/issues"
+            ),
+        );
+    }));
+    // The engine ships with Windows 10/11, but can be missing.
+    if !win::engine_installed() {
+        win::message_box(
+            0,
+            "Zurfer",
+            "Zurfer needs the Microsoft Edge WebView2 Runtime, which is missing              on this PC. The download page will open now; install it and start              Zurfer again.",
+        );
+        win::open_external("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
+        return;
+    }
     wipe_stale_profiles();
     let profile = std::env::temp_dir().join(format!("{PROFILE_PREFIX}{}", std::process::id()));
     let cfg = Config::load();
@@ -369,9 +394,9 @@ impl App {
                 s1(TabEvent::Navigating(u));
                 true
             })
-            // Links that want a new window open in a new tab, unless the
-            // address is an ad network (pop-ups / pop-unders): dropped.
-            .with_new_window_req_handler(move |u, _| {
+            // Links that want a new window open in a new tab; sized pop-ups
+            // (sign-in) open as pop-ups; ad networks (pop-unders): dropped.
+            .with_new_window_req_handler(move |u, features| {
                 let Ok(mut pg) = page2.try_borrow_mut() else {
                     return NewWindowResponse::Deny;
                 };
@@ -384,6 +409,11 @@ impl App {
                 if ad {
                     pg.blocked += 1;
                     s2(TabEvent::Blocked);
+                } else if features.size.is_some() {
+                    // A sized pop-up (sign-in, payment): a real pop-up
+                    // window that keeps `window.opener`, in the same
+                    // private session, so the page gets its answer back.
+                    return NewWindowResponse::Allow;
                 } else {
                     s2(TabEvent::Open(u));
                 }
@@ -940,7 +970,17 @@ impl App {
                 }
             }
             TabEvent::Title(t) => tab.title = t,
-            TabEvent::Loaded => tab.loading = false,
+            TabEvent::Loaded => {
+                tab.loading = false;
+                // Take the address the tab really shows: a navigation that
+                // turned into a download never replaced the page.
+                if let Ok(u) = wv.url()
+                    && !u.is_empty()
+                    && !u.starts_with("data:")
+                {
+                    tab.url = u;
+                }
+            }
             TabEvent::History(b, f) => (tab.can_back, tab.can_forward) = (b, f),
             TabEvent::Blocked => {}
             TabEvent::Audio(a) => tab.audio = a,
