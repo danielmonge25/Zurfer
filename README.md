@@ -186,18 +186,18 @@ Refresh the bundled filter lists with `sh scripts/update-lists.sh` (needs
 ## Benchmarks
 
 `powershell -ExecutionPolicy Bypass -File scripts/bench.ps1` (release build,
-Windows 11 Pro, Ryzen 5 5600X, WebView2 Runtime 158, 2026-12-02):
+Windows 11 Pro, Ryzen 5 5600X, WebView2 Runtime 158, Zurfer 1.0.0, 2026-12-03):
 
 | Measure | Result |
 |---|---|
-| `zurfer.exe` size | 5.88 MB (installer 6.1 MB, zip 4.7 MB) |
-| Startup to usable window (median of 5) | 71 ms |
+| `zurfer.exe` size | 6.0 MB (installer 6.2 MB, zip 4.6 MB) |
+| Startup to usable window (median of 5) | 62 ms |
 | Idle RAM, blank tab: Zurfer process | 11.2 MB |
-| Idle RAM, blank tab: WebView2 engine (6 processes) | 61.7 MB |
+| Idle RAM, blank tab: WebView2 engine (6 processes) | 70.1 MB |
 | Idle CPU, all processes | 3.1 ms per second (Zurfer itself: 0) |
 | Network connections while idle | 0 |
 | RAM, 10 sites in tabs: Zurfer process | 14.7 MB |
-| RAM, 10 sites in tabs: engine (17 processes) | 1,154 MB |
+| RAM, 10 sites in tabs: engine (17 processes) | 1,166 MB |
 
 The 10-site figure is the worst case, measured 30 s after opening, before
 background tabs are suspended (2 min) and unloaded (10 min). With three
