@@ -47,6 +47,14 @@ pub enum BarEvent {
     Menu,
     /// Toggle reader mode on the current page.
     Reader,
+    /// Mute or unmute tab `i`.
+    MuteTab(usize),
+    /// Copy the current address without tracking parameters.
+    CopyLink,
+    /// Close everything and start a fresh session.
+    Burn,
+    /// Open a tab that shares nothing with the others.
+    IsolatedTab,
 }
 
 /// One entry of the ... menu.
@@ -92,6 +100,10 @@ const CLOSE_RED: COLORREF = rgb(196, 43, 28);
 const ICON_ADD: &str = "\u{E710}";
 const ICON_MORE: &str = "\u{E712}";
 const ICON_READER: &str = "\u{E736}";
+const ICON_SOUND: &str = "\u{E767}";
+const ICON_MUTED: &str = "\u{E74F}";
+const ICON_LOCK: &str = "\u{E72E}";
+const FLASH_TIMER: usize = 2;
 
 /// Maps a key press to a browser command. Shared by the address pill and
 /// the page (WebView2's accelerator-key event), so shortcuts work anywhere.
@@ -108,6 +120,9 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BarEvent>
         }
         (0x54, true, false, false) => BarEvent::NewTab, // Ctrl+T
         (0x54, true, true, false) => BarEvent::ReopenTab, // Ctrl+Shift+T
+        (0x4E, true, true, false) => BarEvent::IsolatedTab, // Ctrl+Shift+N
+        (0x43, true, true, false) => BarEvent::CopyLink, // Ctrl+Shift+C
+        (0x2E, true, true, false) => BarEvent::Burn,    // Ctrl+Shift+Del
         (0x57, true, false, false) | (F4, true, false, false) => BarEvent::CloseActiveTab,
         (TAB, true, false, false) | (PGDN, true, false, false) => BarEvent::NextTab,
         (TAB, true, true, false) | (PGUP, true, false, false) => BarEvent::PrevTab,
@@ -122,6 +137,13 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BarEvent>
 pub struct TabInfo {
     pub title: String,
     pub loading: bool,
+    /// Playing sound / muted: shows a speaker you can click.
+    pub audio: bool,
+    pub muted: bool,
+    /// Suspended or unloaded: title drawn dimmer.
+    pub sleeping: bool,
+    /// Shares nothing with other tabs: shows a lock.
+    pub isolated: bool,
 }
 
 /// Neo-minimal palette: graphite surfaces, one teal accent.
@@ -190,6 +212,7 @@ enum Item {
     WinMinimize,
     WinMaximize,
     WinClose,
+    Mute(usize),
 }
 
 struct State {
@@ -288,7 +311,9 @@ impl Toolbar {
                 edit,
                 EM_SETCUEBANNER,
                 Some(WPARAM(1)),
-                Some(LPARAM(w!("Search or enter address").as_ptr() as isize)),
+                Some(LPARAM(
+                    w!("Search, enter address, or > command").as_ptr() as isize
+                )),
             );
             let state = Box::into_raw(Box::new(State {
                 hwnd,
@@ -470,6 +495,25 @@ impl Toolbar {
         }
     }
 
+    /// Forgets this session's visits (used by Burn).
+    pub fn clear_visits(&self) {
+        let s = self.state();
+        s.hosts.clear();
+        s.pages.clear();
+    }
+
+    /// Shows a short confirmation in the address pill for 1.5 s.
+    pub fn flash(&self, message: &str) {
+        let s = self.state();
+        if !s.focused {
+            set_text(s.edit, message);
+            // SAFETY: timer on our own window; killed when it fires.
+            unsafe {
+                SetTimer(Some(s.hwnd), FLASH_TIMER, 1500, None);
+            }
+        }
+    }
+
     /// Switches between the dark and light palettes.
     pub fn set_dark(&self, dark: bool) {
         let s = self.state();
@@ -486,12 +530,16 @@ impl Toolbar {
     }
 
     /// Shows the ... menu under its button; returns the chosen item's id.
-    pub fn show_menu(&self, entries: &[MenuEntry]) -> Option<u32> {
+    pub fn show_menu(&self, entries: &[MenuEntry], under_shield: bool) -> Option<u32> {
         let s = self.state();
         // SAFETY: a popup menu owned and destroyed here, on the UI thread.
         unsafe {
             let menu = build_menu(entries)?;
-            let r = s.menu_rect();
+            let r = if under_shield {
+                s.shield_rect()
+            } else {
+                s.menu_rect()
+            };
             let mut pt = windows::Win32::Foundation::POINT {
                 x: r.right,
                 y: r.bottom,
@@ -572,6 +620,20 @@ impl State {
             top: self.px(6.0),
             right: left + w - self.px(2.0),
             bottom: self.tabs_bottom(),
+        }
+    }
+
+    /// The speaker (or lock) spot at the left of tab `i`.
+    fn tab_icon_rect(&self, i: usize) -> RECT {
+        let r = self.tab_rect(i);
+        let size = self.px(18.0);
+        let top = (r.top + r.bottom - size) / 2;
+        let left = r.left + self.px(8.0);
+        RECT {
+            left,
+            top,
+            right: left + size,
+            bottom: top + size,
         }
     }
 
@@ -696,6 +758,10 @@ impl State {
                 if close_visible && inside(self.close_rect(i)) {
                     return Item::Close(i);
                 }
+                let tab = &self.tabs[i];
+                if (tab.audio || tab.muted) && inside(self.tab_icon_rect(i)) {
+                    return Item::Mute(i);
+                }
                 return Item::Tab(i);
             }
         }
@@ -777,6 +843,27 @@ impl State {
                     right: r.right - self.px(30.0),
                     ..r
                 };
+                // Speaker (click to mute) or lock (isolated tab).
+                let icon = if tab.muted {
+                    Some((ICON_MUTED, p.muted))
+                } else if tab.audio {
+                    Some((ICON_SOUND, p.text))
+                } else if tab.isolated {
+                    Some((ICON_LOCK, p.accent))
+                } else {
+                    None
+                };
+                if let Some((glyph, color)) = icon {
+                    let ir = self.tab_icon_rect(i);
+                    if self.hover == Item::Mute(i) {
+                        round_rect(hdc, ir, self.px(4.0), p.pill, p.pill, 0);
+                    }
+                    SelectObject(hdc, self.small_icon_font.into());
+                    SetTextColor(hdc, color);
+                    text(hdc, glyph, ir, DT_CENTER);
+                    SelectObject(hdc, self.small_font.into());
+                    text_r.left = ir.right + self.px(6.0);
+                }
                 if tab.loading {
                     let d = self.px(6.0);
                     let cy = (r.top + r.bottom) / 2;
@@ -784,7 +871,12 @@ impl State {
                     round_rect(hdc, dot, d / 2, p.accent, p.accent, 0);
                     text_r.left += d + self.px(8.0);
                 }
-                SetTextColor(hdc, if active { p.text } else { p.muted });
+                let color = match (active, tab.sleeping) {
+                    (true, _) => p.text,
+                    (false, true) => dim(p),
+                    (false, false) => p.muted,
+                };
+                SetTextColor(hdc, color);
                 let title = if tab.title.is_empty() {
                     "New tab"
                 } else {
@@ -960,6 +1052,7 @@ impl State {
             Item::Shield => BarEvent::Shield,
             Item::Menu => BarEvent::Menu,
             Item::Reader => BarEvent::Reader,
+            Item::Mute(i) => BarEvent::MuteTab(i),
             Item::WinMinimize | Item::WinMaximize | Item::WinClose => {
                 // SAFETY: plain window commands on our parent window.
                 unsafe {
@@ -1106,6 +1199,13 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             WM_TIMER if wp.0 == ANIMATION_TIMER => {
                 s.tick();
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == FLASH_TIMER => {
+                let _ = KillTimer(Some(hwnd), FLASH_TIMER);
+                if !s.focused {
+                    set_text(s.edit, url::display(&s.url));
+                }
                 LRESULT(0)
             }
             WM_CTLCOLOREDIT => {
@@ -1384,6 +1484,11 @@ mod tests {
             shortcut(0x44, false, false, true),
             Some(BarEvent::FocusAddress)
         );
+        assert_eq!(
+            shortcut(0x4E, true, true, false),
+            Some(BarEvent::IsolatedTab)
+        );
+        assert_eq!(shortcut(0x2E, true, true, false), Some(BarEvent::Burn));
         assert_eq!(shortcut(0x54, false, false, false), None);
     }
 }

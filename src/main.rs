@@ -65,6 +65,7 @@ enum TabEvent {
     AllowHttp,
     /// The page asked for a new window: open this URL in a new tab.
     Open(String),
+    Audio(bool),
 }
 
 /// One tab's state that its engine callbacks also use. Callbacks can fire
@@ -79,6 +80,8 @@ struct Page {
     upgraded: HashSet<String>,
     /// Blocking turned off for this page's site.
     shield_off: bool,
+    /// Images and video blocked for this page's site (lite mode).
+    images_off: bool,
 }
 
 /// Session-wide choices, also read by callbacks. Gone when Zurfer exits.
@@ -88,8 +91,10 @@ struct Global {
     blocking: bool,
     /// Hosts the user chose to open over plain HTTP.
     http_allowed: HashSet<String>,
-    /// Hosts with blocking turned off.
+    /// Hosts with blocking, JavaScript or images turned off (session only).
     shield_off: HashSet<String>,
+    js_off: HashSet<String>,
+    images_off: HashSet<String>,
 }
 
 struct Tab {
@@ -109,12 +114,22 @@ struct Tab {
     pending_http: Option<String>,
     last_active: Instant,
     frozen: bool,
+    audio: bool,
+    muted: bool,
+    /// An isolated tab has its own engine profile, shared with nothing and
+    /// wiped when the tab closes. Declared after `wv`, so it drops after it.
+    isolated: bool,
+    ctx: Option<WebContext>,
+    dir: Option<PathBuf>,
 }
 
 struct App {
     cfg: Config,
     window: Window,
     ctx: WebContext,
+    /// The shared profile folder; replaced by Burn.
+    profile: PathBuf,
+    generation: u32,
     bar: Toolbar,
     proxy: EventLoopProxy<UserEvent>,
     shield: Rc<Shield>,
@@ -164,6 +179,8 @@ fn main() {
         cfg,
         window,
         ctx: WebContext::new(Some(profile.clone())),
+        profile,
+        generation: 0,
         bar,
         proxy,
         // Loaded after the window exists, so it appears without waiting.
@@ -179,7 +196,7 @@ fn main() {
         quit: false,
     };
     for (i, u) in start.iter().enumerate() {
-        app.open_tab(u, i, i == 0);
+        app.open_tab(u, i, i == 0, false);
     }
     app.layout();
     if app.cfg.list_updates {
@@ -205,14 +222,24 @@ fn main() {
                 .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
         };
     });
+    let dirs = app.profile_dirs();
     app.tabs.clear();
     drop(app);
-    wipe_profile(&profile);
+    for dir in dirs {
+        wipe_profile(&dir);
+    }
 }
 
 impl App {
+    /// Every profile folder in use (shared + isolated tabs).
+    fn profile_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.profile.clone()];
+        dirs.extend(self.tabs.iter().filter_map(|t| t.dir.clone()));
+        dirs
+    }
+
     /// Opens `url` in a new tab at `index`.
-    fn open_tab(&mut self, url: &str, index: usize, activate: bool) {
+    fn open_tab(&mut self, url: &str, index: usize, activate: bool, isolated: bool) {
         self.next_id += 1;
         let mut tab = Tab {
             id: self.next_id,
@@ -229,8 +256,24 @@ impl App {
             pending_http: None,
             last_active: Instant::now(),
             frozen: false,
+            audio: false,
+            muted: false,
+            isolated,
+            ctx: None,
+            dir: None,
         };
-        tab.wv = Some(self.create_webview(tab.id, url, &tab.page, activate));
+        if isolated {
+            let dir = std::env::temp_dir().join(format!(
+                "{PROFILE_PREFIX}{}-iso{}",
+                std::process::id(),
+                tab.id
+            ));
+            let mut ctx = WebContext::new(Some(dir.clone()));
+            tab.wv = Some(self.create_webview(tab.id, url, &tab.page, activate, Some(&mut ctx)));
+            (tab.ctx, tab.dir) = (Some(ctx), Some(dir));
+        } else {
+            tab.wv = Some(self.create_webview(tab.id, url, &tab.page, activate, None));
+        }
         let index = index.min(self.tabs.len());
         if !self.tabs.is_empty() && index <= self.active {
             self.active += 1;
@@ -249,6 +292,7 @@ impl App {
         url: &str,
         page: &Rc<RefCell<Page>>,
         visible: bool,
+        isolated: Option<&mut WebContext>,
     ) -> WebView {
         let dark = self.dark;
         let p = self.proxy.clone();
@@ -271,7 +315,11 @@ impl App {
              --renderer-process-limit={}",
             self.cfg.max_renderers
         );
-        let wv = WebViewBuilder::new_with_web_context(&mut self.ctx)
+        let ctx = match isolated {
+            Some(ctx) => ctx,
+            None => &mut self.ctx,
+        };
+        let wv = WebViewBuilder::new_with_web_context(ctx)
             .with_url(url)
             .with_visible(visible)
             .with_bounds(bounds)
@@ -310,6 +358,7 @@ impl App {
                     pg.url = u.clone();
                     pg.blocked = 0;
                     pg.shield_off = g.as_ref().is_ok_and(|g| g.shield_off.contains(host));
+                    pg.images_off = g.as_ref().is_ok_and(|g| g.images_off.contains(host));
                 }
                 s1(TabEvent::Navigating(u));
                 true
@@ -350,22 +399,36 @@ impl App {
             .build_as_child(&self.window)
             .expect("create webview");
 
-        let p = self.proxy.clone();
-        win::install_hooks(&wv, move |e| {
-            let _ = p.send_event(match e {
-                EngineEvent::Url(u) => UserEvent::Tab(id, TabEvent::Url(u)),
-                EngineEvent::Failed(u) => UserEvent::Tab(id, TabEvent::Failed(u)),
-                EngineEvent::Loaded => UserEvent::Tab(id, TabEvent::Loaded),
-                EngineEvent::History(b, f) => UserEvent::Tab(id, TabEvent::History(b, f)),
-                EngineEvent::Key(cmd) => UserEvent::Bar(cmd),
-            });
-        });
+        let (p, global) = (self.proxy.clone(), self.global.clone());
+        win::install_hooks(
+            &wv,
+            move |e| {
+                let _ = p.send_event(match e {
+                    EngineEvent::Url(u) => UserEvent::Tab(id, TabEvent::Url(u)),
+                    EngineEvent::Failed(u) => UserEvent::Tab(id, TabEvent::Failed(u)),
+                    EngineEvent::Loaded => UserEvent::Tab(id, TabEvent::Loaded),
+                    EngineEvent::History(b, f) => UserEvent::Tab(id, TabEvent::History(b, f)),
+                    EngineEvent::Audio(a) => UserEvent::Tab(id, TabEvent::Audio(a)),
+                    EngineEvent::Key(cmd) => UserEvent::Bar(cmd),
+                });
+            },
+            // Per-site JavaScript switch (shield menu), decided per page.
+            move |u: &str| {
+                !global
+                    .try_borrow()
+                    .is_ok_and(|g| g.js_off.contains(url::host(u)))
+            },
+        );
         win::configure_profile(&wv, theme_scheme(self.cfg.theme), &self.cfg.download_folder);
         let shield = self.shield.clone();
         win::install_blocker(&wv, move |url, kind, method| {
             let Ok(mut pg) = page3.try_borrow_mut() else {
                 return false;
             };
+            // Lite mode: no images or video for this site.
+            if pg.images_off && (kind == "image" || kind == "media") {
+                return true;
+            }
             if pg.shield_off || !global3.try_borrow().is_ok_and(|g| g.blocking) {
                 return false;
             }
@@ -406,7 +469,8 @@ impl App {
                 self.tabs[i].url.clone(),
                 self.tabs[i].page.clone(),
             );
-            let wv = self.create_webview(id, &url, &page, true);
+            // Only shared-profile tabs are ever unloaded.
+            let wv = self.create_webview(id, &url, &page, true, None);
             self.tabs[i].wv = Some(wv);
         }
         let bounds = self.page_bounds();
@@ -437,15 +501,28 @@ impl App {
             }
         }
         drop(tab.wv);
+        drop(tab.ctx);
+        if let Some(dir) = tab.dir {
+            // An isolated tab's whole profile goes with it.
+            std::thread::spawn(move || wipe_profile(&dir));
+        }
         if self.tabs.is_empty() {
             self.quit = true;
             return;
         }
         // A site's data goes when its last tab closes.
         let host = url::host(&tab.url).to_string();
-        if !host.is_empty()
-            && !self.tabs.iter().any(|t| url::host(&t.url) == host)
-            && let Some(wv) = self.tabs.iter().find_map(|t| t.wv.as_ref())
+        if !tab.isolated
+            && !host.is_empty()
+            && !self
+                .tabs
+                .iter()
+                .any(|t| !t.isolated && url::host(&t.url) == host)
+            && let Some(wv) = self
+                .tabs
+                .iter()
+                .filter(|t| !t.isolated)
+                .find_map(|t| t.wv.as_ref())
         {
             win::clear_site_data(wv, &format!("https://{host}"));
             win::clear_site_data(wv, &format!("http://{host}"));
@@ -461,6 +538,9 @@ impl App {
     fn on_bar(&mut self, e: BarEvent) {
         let n = self.tabs.len();
         match e {
+            BarEvent::Go(text) if text.trim_start().starts_with('>') => {
+                self.command(text.trim_start()[1..].trim());
+            }
             BarEvent::Go(text) if !text.trim().is_empty() => {
                 let tab = &mut self.tabs[self.active];
                 tab.pending_http = None;
@@ -486,7 +566,36 @@ impl App {
                 }
             }
             BarEvent::FocusAddress => self.bar.focus_address(),
-            BarEvent::NewTab => self.open_tab("about:blank", self.active + 1, true),
+            BarEvent::NewTab => self.open_tab("about:blank", self.active + 1, true, false),
+            BarEvent::IsolatedTab => self.open_tab("about:blank", self.active + 1, true, true),
+            BarEvent::MuteTab(i) => {
+                if let Some(tab) = self.tabs.get_mut(i)
+                    && let Some(wv) = &tab.wv
+                {
+                    tab.muted = !tab.muted;
+                    win::set_muted(wv, tab.muted);
+                    self.sync_tabs();
+                }
+            }
+            BarEvent::CopyLink => {
+                let u = self.active_tab().url.clone();
+                if u.starts_with("http") {
+                    let clean = url::clean(&u).unwrap_or(u);
+                    if win::copy_text(self.window.hwnd(), &clean) {
+                        self.bar.flash("Clean link copied");
+                    }
+                }
+            }
+            BarEvent::Burn => {
+                if win::confirm(
+                    self.window.hwnd(),
+                    "Burn everything?",
+                    "Close all tabs and forget everything from this session: cookies, \
+                     logins, history, cache. Zurfer starts fresh.",
+                ) {
+                    self.burn();
+                }
+            }
             BarEvent::CloseTab(i) => self.close_tab(i),
             BarEvent::CloseActiveTab => self.close_tab(self.active),
             BarEvent::SelectTab(i) => self.activate(i.min(n - 1)),
@@ -494,23 +603,10 @@ impl App {
             BarEvent::PrevTab => self.activate((self.active + n - 1) % n),
             BarEvent::ReopenTab => {
                 if let Some(u) = self.closed.pop() {
-                    self.open_tab(&u, self.active + 1, true);
+                    self.open_tab(&u, self.active + 1, true, false);
                 }
             }
-            BarEvent::Shield => {
-                let host = url::host(&self.active_tab().url).to_string();
-                if host.is_empty() {
-                    return;
-                }
-                let mut g = self.global.borrow_mut();
-                if !g.shield_off.remove(&host) {
-                    g.shield_off.insert(host);
-                }
-                drop(g);
-                if let Some(wv) = &self.active_tab().wv {
-                    let _ = wv.reload();
-                }
-            }
+            BarEvent::Shield => self.shield_menu(),
             BarEvent::Menu => self.menu(),
             BarEvent::Reader => {
                 if let Some(wv) = &self.active_tab().wv {
@@ -518,6 +614,132 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Per-site switches for the current page (session only).
+    fn shield_menu(&mut self) {
+        let host = url::host(&self.active_tab().url).to_string();
+        if host.is_empty() {
+            return;
+        }
+        let g = self.global.borrow();
+        let entries = [
+            MenuEntry::Item {
+                id: 1,
+                label: format!("Block ads and trackers on {host}"),
+                checked: !g.shield_off.contains(&host),
+            },
+            MenuEntry::Item {
+                id: 2,
+                label: "JavaScript".into(),
+                checked: !g.js_off.contains(&host),
+            },
+            MenuEntry::Item {
+                id: 3,
+                label: "Images and video".into(),
+                checked: !g.images_off.contains(&host),
+            },
+        ];
+        drop(g);
+        if let Some(id) = self.bar.show_menu(&entries, true) {
+            self.toggle_site(&host, id);
+        }
+    }
+
+    /// Flips a per-site switch (1 blocking, 2 JavaScript, 3 images) and
+    /// reloads so it takes effect.
+    fn toggle_site(&mut self, host: &str, which: u32) {
+        let mut g = self.global.borrow_mut();
+        let set = match which {
+            1 => &mut g.shield_off,
+            2 => &mut g.js_off,
+            _ => &mut g.images_off,
+        };
+        let now_off = !set.remove(host);
+        if now_off {
+            set.insert(host.to_string());
+        }
+        drop(g);
+        // Lite mode on: hide this page's images right away (cached images
+        // would survive a reload); later loads block them at the network.
+        if which == 3 && now_off {
+            let tab = &self.tabs[self.active];
+            tab.page.borrow_mut().images_off = true;
+            if let Some(wv) = &tab.wv {
+                let _ = wv.evaluate_script(
+                    "window.__zurferHide&&__zurferHide('img,picture,video{display:none!important}')",
+                );
+            }
+            return;
+        }
+        self.on_bar(BarEvent::Reload);
+    }
+
+    /// `> command` typed in the address pill.
+    fn command(&mut self, cmd: &str) {
+        let host = url::host(&self.active_tab().url).to_string();
+        match cmd {
+            "reader" => self.on_bar(BarEvent::Reader),
+            "burn" => self.on_bar(BarEvent::Burn),
+            "new" => self.on_bar(BarEvent::NewTab),
+            "isolated" | "private" => self.on_bar(BarEvent::IsolatedTab),
+            "copy" => self.on_bar(BarEvent::CopyLink),
+            "mute" => self.on_bar(BarEvent::MuteTab(self.active)),
+            "block" if !host.is_empty() => self.toggle_site(&host, 1),
+            "js" if !host.is_empty() => self.toggle_site(&host, 2),
+            "lite" if !host.is_empty() => self.toggle_site(&host, 3),
+            "dark" | "light" | "system" => {
+                self.cfg.theme = match cmd {
+                    "dark" => config::Theme::Dark,
+                    "light" => config::Theme::Light,
+                    _ => config::Theme::System,
+                };
+                self.apply_theme();
+                let _ = self.cfg.save();
+            }
+            _ => win::message_box(
+                self.window.hwnd(),
+                "Zurfer commands",
+                "Type > and a command in the address bar:\n\n\
+                 > reader    reader mode\n\
+                 > burn      forget everything now\n\
+                 > isolated  tab that shares nothing\n\
+                 > copy      copy clean link\n\
+                 > mute      mute this tab\n\
+                 > block / js / lite   per-site blocking, JavaScript, images\n\
+                 > dark / light / system   theme\n\n\
+                 Site searches: w (Wikipedia), yt (YouTube), gh (GitHub),\n\
+                 m (Maps), r (Reddit), e.g. \"w rust\".",
+            ),
+        }
+        let tab = self.active_tab();
+        self.bar.set_url(&tab.url);
+        if let Some(wv) = &tab.wv {
+            let _ = wv.focus();
+        }
+    }
+
+    /// Closes everything, swaps in a brand-new profile, and wipes the old
+    /// ones in the background: a fresh session without restarting.
+    fn burn(&mut self) {
+        let old = self.profile_dirs();
+        self.tabs.clear();
+        self.generation += 1;
+        self.profile = std::env::temp_dir().join(format!(
+            "{PROFILE_PREFIX}{}-{}",
+            std::process::id(),
+            self.generation
+        ));
+        self.ctx = WebContext::new(Some(self.profile.clone()));
+        *self.global.borrow_mut() = Global {
+            blocking: self.cfg.blocking,
+            ..Global::default()
+        };
+        self.closed.clear();
+        self.bar.clear_visits();
+        std::thread::spawn(move || old.iter().for_each(|d| wipe_profile(d)));
+        self.active = 0;
+        self.open_tab("about:blank", 0, true, false);
     }
 
     /// The ... menu: a native popup, built from the current settings.
@@ -533,6 +755,9 @@ impl App {
             item(1, "New tab\tCtrl+T", false),
             item(2, "Reopen closed tab\tCtrl+Shift+T", false),
             item(3, "Reader mode\tF9", false),
+            item(4, "New isolated tab\tCtrl+Shift+N", false),
+            item(5, "Copy clean link\tCtrl+Shift+C", false),
+            item(6, "Burn: forget everything now\tCtrl+Shift+Del", false),
             MenuEntry::Separator,
             item(10, "Block ads and trackers", c.blocking),
             item(11, "Weekly filter-list updates", c.list_updates),
@@ -558,13 +783,16 @@ impl App {
             item(41, "Open settings file", false),
             item(42, "About Zurfer", false),
         ];
-        let Some(id) = self.bar.show_menu(&entries) else {
+        let Some(id) = self.bar.show_menu(&entries, false) else {
             return;
         };
         match id {
             1 => self.on_bar(BarEvent::NewTab),
             2 => self.on_bar(BarEvent::ReopenTab),
             3 => self.on_bar(BarEvent::Reader),
+            4 => self.on_bar(BarEvent::IsolatedTab),
+            5 => self.on_bar(BarEvent::CopyLink),
+            6 => self.on_bar(BarEvent::Burn),
             11 => self.cfg.list_updates = !self.cfg.list_updates,
             12 => {
                 updater::spawn_if_due(true);
@@ -655,7 +883,16 @@ impl App {
                 let off = tab.page.borrow().shield_off || !self.global.borrow().blocking;
                 let c = shield.cosmetics(&u);
                 (tab.exceptions, tab.generichide) = (c.exceptions, c.generichide || off);
-                win::set_page_script(wv, if off { "" } else { &c.script }, &tab.script_id);
+                let mut script = if off { String::new() } else { c.script };
+                // Lite mode: also hide images already in the engine's memory
+                // cache (they skip the network, so blocking alone misses them).
+                if tab.page.borrow().images_off {
+                    script.push_str(
+                        "if(window.top===window)window.__zurferHide&&\
+                         __zurferHide('img,picture,video{display:none!important}');",
+                    );
+                }
+                win::set_page_script(wv, &script, &tab.script_id);
                 // Websites expect a white canvas; our own blank/internal pages
                 // keep the chrome colour so dark mode never flashes white.
                 let web = u.starts_with("http://") || u.starts_with("https://");
@@ -665,7 +902,9 @@ impl App {
                     toolbar::page_background(dark)
                 });
                 tab.loading = true;
-                self.bar.add_visit(&u);
+                if !tab.isolated {
+                    self.bar.add_visit(&u);
+                }
                 tab.url = u;
             }
             TabEvent::Url(u) => {
@@ -680,6 +919,7 @@ impl App {
             TabEvent::Loaded => tab.loading = false,
             TabEvent::History(b, f) => (tab.can_back, tab.can_forward) = (b, f),
             TabEvent::Blocked => {}
+            TabEvent::Audio(a) => tab.audio = a,
             TabEvent::Generic(names) => {
                 if !tab.generichide && self.global.borrow().blocking {
                     let css = shield.generic_css(&names, &tab.exceptions);
@@ -713,7 +953,9 @@ impl App {
                 }
             }
             TabEvent::Open(u) => {
-                self.open_tab(&u, i + 1, true);
+                // Links from an isolated tab stay isolated.
+                let isolated = tab.isolated;
+                self.open_tab(&u, i + 1, true, isolated);
                 return;
             }
         }
@@ -748,6 +990,10 @@ impl App {
             .map(|t| TabInfo {
                 title: t.title.clone(),
                 loading: t.loading,
+                audio: t.audio,
+                muted: t.muted,
+                sleeping: t.frozen || t.wv.is_none(),
+                isolated: t.isolated,
             })
             .collect();
         self.bar.set_tabs(tabs, self.active);
@@ -764,23 +1010,39 @@ impl App {
         let (freeze, unload) = self.timers();
         let now = Instant::now();
         let active = self.active;
+        // Unloading every shared-profile tab would end the shared engine
+        // session (and its logins) while an isolated tab is in front.
+        let active_isolated = self.tabs[active].isolated;
+        let mut shared_loaded = self
+            .tabs
+            .iter()
+            .filter(|t| !t.isolated && t.wv.is_some())
+            .count();
+        let mut changed = false;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             let Some(wv) = &t.wv else { continue };
             if i == active {
                 continue;
             }
             let idle = now - t.last_active;
-            if unload.is_some_and(|u| idle >= u) {
+            let may_unload = !t.isolated && !(active_isolated && shared_loaded == 1);
+            if may_unload && unload.is_some_and(|u| idle >= u) {
+                changed = true;
                 if win::playing_audio(wv) {
                     t.last_active = now; // check again later
                 } else {
                     t.wv = None;
                     t.frozen = false;
+                    shared_loaded -= 1;
                 }
             } else if freeze.is_some_and(|f| idle >= f) && !t.frozen {
                 win::try_suspend(wv);
                 t.frozen = true;
+                changed = true;
             }
+        }
+        if changed {
+            self.sync_tabs(); // sleeping tabs are drawn dimmer
         }
     }
 
@@ -793,7 +1055,8 @@ impl App {
             .filter(|(i, t)| *i != self.active && t.wv.is_some())
             .filter_map(|(_, t)| {
                 let next = if t.frozen || freeze.is_none() {
-                    unload
+                    // Isolated tabs are only ever suspended.
+                    if t.isolated { None } else { unload }
                 } else {
                     freeze
                 };

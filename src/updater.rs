@@ -18,7 +18,7 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::core::{PCWSTR, w};
 
 /// The lists, in the same order and with the same names as `lists/`.
-pub const LISTS: [(&str, &str); 8] = [
+pub const LISTS: [(&str, &str); 9] = [
     (
         "easylist-cookie",
         "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
@@ -31,6 +31,10 @@ pub const LISTS: [(&str, &str); 8] = [
     (
         "ubo-badware",
         "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+    ),
+    (
+        "ubo-cookie-notices",
+        "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt",
     ),
     (
         "ubo-filters",
