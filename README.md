@@ -4,7 +4,7 @@ A minimalist, open-source desktop web browser for plain web browsing.
 
 When Zurfer closes, everything is gone: no history, no cookies, no cache, no trace.
 
-> **Status: v0.4.0.** A working tabbed browser on WebView2 via `wry`
+> **Status: v0.4.1.** A working tabbed browser on WebView2 via `wry`
 > ([why](docs/phase0-engine-evaluation.md)). Download it from
 > [Releases](https://github.com/danielmonge25/Zurfer/releases).
 
@@ -31,7 +31,8 @@ Windows 10 and 11 already include. Verify downloads against
 The files are not code-signed yet, so Windows SmartScreen may warn the first
 time.
 
-`zurfer.exe [address ...]` opens one window with a tab per address. Type an
+`zurfer.exe [address ...]` opens one window with a tab per address. A new
+tab shows only the Zurfer mark, the time and the date. Type an
 address or a search (DuckDuckGo) in the address pill and press Enter.
 
 The look is neo-minimal and dark (it follows the Windows light/dark
