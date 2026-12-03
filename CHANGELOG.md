@@ -6,6 +6,18 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-03
+
+### Added
+
+- New-tab page: the Zurfer mark, a large clock and the date, centered.
+  Built in (about 1 KB), no network, follows the theme, updates once a
+  minute (no idle CPU).
+
+### Fixed
+
+- Built-in pages no longer blank the address pill while loading.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
