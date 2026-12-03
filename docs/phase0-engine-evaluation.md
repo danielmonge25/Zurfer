@@ -1,5 +1,9 @@
 # Phase 0: engine evaluation
 
+> The proofs-of-concept, self-test and benchmark referenced below (`poc/`)
+> were removed after Phase 0 to keep the repository small. They remain in
+> git history, e.g. at tag `v0.3.1`.
+
 **Recommendation: WebView2 via `wry`.** It passes all four hard
 requirements, renders all 10 test sites, keeps Chromium's sandbox, and
 Zurfer's own process uses 2.7 MB at idle. Servo also passes the four

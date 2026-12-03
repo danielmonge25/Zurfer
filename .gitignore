@@ -1,6 +1,3 @@
 /target
-/poc/servo/target
-/poc/results/shots/*.png
 *.pdb
-/poc/results/*.log
 /dist

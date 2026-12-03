@@ -20,7 +20,6 @@ build.rs      compiles + deflates lists/, draws and embeds the icon
 lists/        bundled filter lists (see lists/README.md)
 scripts/      list updates, scriptlet extraction, licence list, benchmark
 installer/    Inno Setup script for the per-user installer
-poc/          Phase 0 proofs-of-concept (kept for reference)
 ```
 
 Each tab is a WebView2 controller in one shared environment, so all tabs
