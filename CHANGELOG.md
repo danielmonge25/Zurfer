@@ -6,6 +6,13 @@ All notable changes to Zurfer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-03
+
+### Added
+
+- Reorder tabs: drag a tab to a new place, or move the current tab with
+  Ctrl+Shift+PgUp / Ctrl+Shift+PgDn.
+
 ## [0.4.3] - 2026-12-03
 
 ### Changed
