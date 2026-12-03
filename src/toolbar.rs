@@ -13,8 +13,8 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_MENU,
-    VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -53,6 +53,11 @@ pub enum BarEvent {
     CopyLink,
     /// Close everything and start a fresh session.
     Burn,
+    /// Move tab `from` to position `to` (drag, or Ctrl+Shift+PgUp/PgDn).
+    MoveTab(usize, usize),
+    /// Move the current tab one place left / right.
+    MoveActiveLeft,
+    MoveActiveRight,
     /// Open a tab that shares nothing with the others.
     IsolatedTab,
 }
@@ -165,6 +170,8 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BarEvent>
         (0x57, true, false, false) | (F4, true, false, false) => BarEvent::CloseActiveTab,
         (TAB, true, false, false) | (PGDN, true, false, false) => BarEvent::NextTab,
         (TAB, true, true, false) | (PGUP, true, false, false) => BarEvent::PrevTab,
+        (PGUP, true, true, false) => BarEvent::MoveActiveLeft,
+        (PGDN, true, true, false) => BarEvent::MoveActiveRight,
         (0x31..=0x38, true, false, false) => BarEvent::SelectTab((vk - 0x31) as usize),
         (0x39, true, false, false) => BarEvent::SelectTab(usize::MAX), // Ctrl+9: last
         (F9, false, false, false) => BarEvent::Reader,
@@ -275,6 +282,8 @@ struct State {
     height: i32,
     hover: Item,
     pressed: Item,
+    /// The tab being dragged, by its current position.
+    dragging: Option<usize>,
     tracking: bool,
     tabs: Vec<TabInfo>,
     active: usize,
@@ -374,6 +383,7 @@ impl Toolbar {
                 height: 0,
                 hover: Item::None,
                 pressed: Item::None,
+                dragging: None,
                 tracking: false,
                 tabs: Vec::new(),
                 active: 0,
@@ -1346,6 +1356,22 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     };
                     s.tracking = TrackMouseEvent(&mut t).is_ok();
                 }
+                // Dragging a tab: move it once the pointer reaches another slot.
+                if let Some(from) = s.dragging
+                    && !s.tabs.is_empty()
+                {
+                    let slot = (x - s.px(8.0)).max(0) / s.tab_width().max(1);
+                    let to = (slot as usize).min(s.tabs.len() - 1);
+                    if to != from {
+                        let tab = s.tabs.remove(from);
+                        s.tabs.insert(to, tab);
+                        s.active = to;
+                        s.dragging = Some(to);
+                        s.invalidate();
+                        (s.on_event)(BarEvent::MoveTab(from, to));
+                    }
+                    return LRESULT(0);
+                }
                 let item = s.item_at(x, y);
                 if item != s.hover {
                     s.hover = item;
@@ -1364,11 +1390,18 @@ extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 if s.pressed == Item::None && x >= pill.left && x < pill.right && y >= pill.top {
                     let _ = SetFocus(Some(s.edit));
                 }
-                // Tabs switch on press, like other browsers.
+                // Tabs switch on press, like other browsers, and can be dragged.
                 if let Item::Tab(i) = s.pressed {
                     (s.on_event)(BarEvent::SelectTab(i));
                     s.pressed = Item::None;
+                    s.dragging = Some(i);
+                    SetCapture(hwnd);
                 }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP if s.dragging.is_some() => {
+                s.dragging = None;
+                let _ = ReleaseCapture();
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
