@@ -37,6 +37,9 @@ pub fn from_input(input: &str, search: &str) -> String {
     if s.contains("://") || s.starts_with("about:") {
         return s.to_string();
     }
+    if let Some(u) = site_search(s) {
+        return u;
+    }
     let host = s.split(['/', '?', '#']).next().unwrap_or("");
     let is_host = !s.contains(char::is_whitespace)
         && (host.contains('.') || host == "localhost" || host.starts_with("localhost:"));
@@ -45,6 +48,32 @@ pub fn from_input(input: &str, search: &str) -> String {
     } else {
         search.replacen("%s", &encode(s), 1)
     }
+}
+
+/// Site search shortcuts typed as `<key> <words>`: `w rust` searches
+/// Wikipedia, `yt lofi` YouTube, and so on.
+pub const SITE_SEARCH: [(&str, &str); 5] = [
+    ("w", "https://en.wikipedia.org/w/index.php?search=%s"),
+    ("yt", "https://www.youtube.com/results?search_query=%s"),
+    ("gh", "https://github.com/search?q=%s"),
+    ("m", "https://www.google.com/maps/search/%s"),
+    ("r", "https://www.reddit.com/search/?q=%s"),
+];
+
+fn site_search(s: &str) -> Option<String> {
+    let (key, words) = s.split_once(' ')?;
+    let words = words.trim();
+    let (_, template) = SITE_SEARCH.iter().find(|(k, _)| *k == key)?;
+    (!words.is_empty()).then(|| template.replacen("%s", &encode(words), 1))
+}
+
+/// The engine's user agent without its "Edg/..." token, so Zurfer reads as
+/// plain Chromium and is not singled out as a rare browser.
+pub fn plain_user_agent(ua: &str) -> String {
+    ua.split(' ')
+        .filter(|t| !t.starts_with("Edg/"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Removes tracking parameters. Returns `None` when there was nothing to remove.
@@ -176,6 +205,26 @@ mod tests {
         assert_eq!(upgrade("https://a.com"), None);
         assert_eq!(upgrade("http://localhost:3000/"), None);
         assert_eq!(upgrade("http://127.0.0.1/"), None);
+    }
+
+    #[test]
+    fn site_search_shortcuts() {
+        assert_eq!(
+            from_input("w rust lang", DDG),
+            "https://en.wikipedia.org/w/index.php?search=rust+lang"
+        );
+        assert!(from_input("yt lofi", DDG).starts_with("https://www.youtube.com/results"));
+        // A key alone, or an unknown key, is a normal search.
+        assert!(from_input("w", DDG).starts_with("https://duckduckgo.com/"));
+        assert!(from_input("x rust", DDG).starts_with("https://duckduckgo.com/"));
+    }
+
+    #[test]
+    fn user_agent_loses_edge_token() {
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0";
+        assert!(!plain_user_agent(ua).contains("Edg/"));
+        assert!(plain_user_agent(ua).ends_with("Safari/537.36"));
     }
 
     #[test]

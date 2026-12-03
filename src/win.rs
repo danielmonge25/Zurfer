@@ -12,7 +12,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, HistoryChangedEventHandler,
-    NavigationCompletedEventHandler, SourceChangedEventHandler, TrySuspendCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, SourceChangedEventHandler, TrySuspendCompletedHandler,
     WebResourceRequestedEventHandler,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
@@ -31,11 +32,19 @@ pub enum EngineEvent {
     Loaded,
     /// Whether back / forward are possible.
     History(bool, bool),
+    /// Started or stopped playing sound.
+    Audio(bool),
 }
 
 /// Hooks WebView2: URL changes, failed loads, address-bar shortcuts, and
 /// privacy settings that the WebView2 API exposes directly.
-pub fn install_hooks(webview: &WebView, emit: impl Fn(EngineEvent) + Clone + 'static) {
+/// `script_allowed(url)` decides, as each page starts loading, whether
+/// it may run JavaScript (the per-site switch in the shield menu).
+pub fn install_hooks(
+    webview: &WebView,
+    emit: impl Fn(EngineEvent) + Clone + 'static,
+    script_allowed: impl Fn(&str) -> bool + 'static,
+) {
     let core = webview.webview();
     let controller = webview.controller();
     // SAFETY: COM calls on interfaces owned by `webview`, on the UI thread.
@@ -45,14 +54,37 @@ pub fn install_hooks(webview: &WebView, emit: impl Fn(EngineEvent) + Clone + 'st
             let settings: ICoreWebView2Settings4 = core.Settings()?.cast()?;
             settings.SetIsPasswordAutosaveEnabled(false)?;
             settings.SetIsGeneralAutofillEnabled(false)?;
-            // Edge's built-in tracker blocking, strictest level.
+            // Plain Chromium user agent (no "Edg/" token): harder to single out.
+            let settings2: ICoreWebView2Settings2 = settings.cast()?;
+            let mut ua = PWSTR::null();
+            settings2.UserAgent(&mut ua)?;
+            let plain = crate::url::plain_user_agent(&webview2_com::take_pwstr(ua));
+            let wide: Vec<u16> = plain.encode_utf16().chain([0]).collect();
+            settings2.SetUserAgent(windows::core::PCWSTR(wide.as_ptr()))?;
+            // Edge's built-in tracker blocking at "balanced": the ad blocker
+            // covers trackers, and "strict" breaks some sign-ins and embeds.
             let profile: ICoreWebView2Profile3 =
                 core.cast::<ICoreWebView2_13>()?.Profile()?.cast()?;
             profile.SetPreferredTrackingPreventionLevel(
-                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
             )?;
 
             let mut token = Default::default();
+            // Set before the request goes out, so it applies to this page.
+            let s2 = settings.clone();
+            core.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(a) = args {
+                        let mut uri = PWSTR::null();
+                        a.Uri(&mut uri)?;
+                        let allowed = script_allowed(&webview2_com::take_pwstr(uri));
+                        s2.SetIsScriptEnabled(allowed)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
             let e = emit.clone();
             core.add_SourceChanged(
                 &SourceChangedEventHandler::create(Box::new(move |sender, _| {
@@ -100,6 +132,23 @@ pub fn install_hooks(webview: &WebView, emit: impl Fn(EngineEvent) + Clone + 'st
                 })),
                 &mut token,
             )?;
+
+            let e = emit.clone();
+            core.cast::<ICoreWebView2_8>()?
+                .add_IsDocumentPlayingAudioChanged(
+                    &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                        move |sender, _| {
+                            if let Some(s) = sender {
+                                let mut playing = BOOL(0);
+                                s.cast::<ICoreWebView2_8>()?
+                                    .IsDocumentPlayingAudio(&mut playing)?;
+                                e(EngineEvent::Audio(playing.as_bool()));
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
 
             let e = emit;
             controller.add_AcceleratorKeyPressed(
@@ -362,5 +411,63 @@ pub fn message_box(owner: isize, title: &str, text: &str) {
             windows::core::PCWSTR(t.as_ptr()),
             MB_OK | MB_ICONINFORMATION,
         );
+    }
+}
+
+/// Mutes or unmutes a tab.
+pub fn set_muted(webview: &WebView, muted: bool) {
+    // SAFETY: plain COM call on our own webview.
+    unsafe {
+        if let Ok(core) = webview.webview().cast::<ICoreWebView2_8>() {
+            let _ = core.SetIsMuted(muted);
+        }
+    }
+}
+
+/// Puts `text` on the clipboard.
+pub fn copy_text(owner: isize, text: &str) -> bool {
+    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // SAFETY: standard clipboard sequence; the global block is sized for
+    // `wide` and handed to the clipboard, which then owns it.
+    unsafe {
+        if OpenClipboard(Some(HWND(owner as _))).is_err() {
+            return false;
+        }
+        let ok = (|| {
+            EmptyClipboard().ok()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
+            let dst = GlobalLock(mem) as *mut u16;
+            if dst.is_null() {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            let _ = GlobalUnlock(mem);
+            SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).ok()
+        })()
+        .is_some();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// A Yes/No question; true for Yes.
+pub fn confirm(owner: isize, title: &str, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (t, m) = (wide(title), wide(text));
+    // SAFETY: modal box; the buffers outlive the call.
+    unsafe {
+        MessageBoxW(
+            Some(windows::Win32::Foundation::HWND(owner as _)),
+            windows::core::PCWSTR(m.as_ptr()),
+            windows::core::PCWSTR(t.as_ptr()),
+            MB_YESNO | MB_ICONWARNING,
+        ) == IDYES
     }
 }

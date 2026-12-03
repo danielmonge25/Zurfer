@@ -13,6 +13,7 @@ and keep their own licences. Refresh them with `scripts/update-lists.sh`.
 | `ubo-badware.txt` | https://ublockorigin.github.io/uAssets/filters/badware.txt | GPL-3.0 |
 | `ubo-privacy.txt` | https://ublockorigin.github.io/uAssets/filters/privacy.txt | GPL-3.0 |
 | `ubo-quick-fixes.txt` | https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt | GPL-3.0 |
+| `ubo-cookie-notices.txt` | https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt (rejects cookie banners) | GPL-3.0 |
 | `ubo-unbreak.txt` | https://ublockorigin.github.io/uAssets/filters/unbreak.txt | GPL-3.0 |
 | `ubo-scriptlets.json` | uBlock Origin `src/js/resources` (https://github.com/gorhill/uBlock), converted by `scripts/build_scriptlets.py` | GPL-3.0 |
 

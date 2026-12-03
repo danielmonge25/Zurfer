@@ -13,6 +13,7 @@ get https://secure.fanboy.co.nz/fanboy-cookiemonster.txt easylist-cookie.txt
 for f in filters badware privacy quick-fixes unbreak; do
   get "https://ublockorigin.github.io/uAssets/filters/$f.txt" "ubo-$f.txt"
 done
+get https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt ubo-cookie-notices.txt
 
 # Scriptlets: from the latest uBlock Origin release.
 tag=$(curl -sSf https://api.github.com/repos/gorhill/uBlock/releases/latest \
