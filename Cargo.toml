@@ -29,7 +29,7 @@ embed-resource = "3"
 [target.'cfg(windows)'.dependencies]
 # Both already in the tree through wry: direct WebView2 and Win32 access.
 webview2-com = "0.39"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
